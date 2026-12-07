@@ -65,7 +65,12 @@ What lives here is what neither the engine nor a host may own:
   store down, a rate limit — is retried with backoff (`bindRetryMs`,
   doubling to 30s) under the claim's lease until the bind deadline, so
   an outage costs the batch a wait rather than the worker its other
-  claims. Idle claiming polls (`idlePollMs`) until a Notifier port
+  claims. A config that names its own key (`inference.apiKeySecret`)
+  runs on that key or not at all: a name the secret store has no value
+  for (`InferenceKeyError`) commits and ends the run as `"error"`, as
+  does the vendor rejecting the key, and the worker's key is never
+  used instead. The secret store down or rate limited is retried with
+  backoff under the step's lease, like a bind. Idle claiming polls (`idlePollMs`) until a Notifier port
   exists.
 - **Usage delivery** (`deliver-usage.ts`). `commitStep` records a usage
   event for each assistant message that carries usage (`tokens`) and one

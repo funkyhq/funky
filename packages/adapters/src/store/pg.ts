@@ -184,6 +184,7 @@ const toUsageEvent = (row: typeof usageEvents.$inferSelect): UsageEvent => {
     entryId: row.entryId,
     provider: row.provider,
     model: row.model,
+    ...(row.apiKeySecret === null ? {} : { apiKeySecret: row.apiKeySecret }),
     usage: row.usage,
     createdAt: iso(row.createdAt),
   });
@@ -214,6 +215,7 @@ const usageEventRow = (event: UsageEvent, committedAt: Date): typeof usageEvents
     entryId: event.entryId,
     provider: event.provider,
     model: event.model,
+    apiKeySecret: event.apiKeySecret,
     usage: event.usage,
   };
 };
@@ -355,6 +357,9 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
               entryId: entry.id,
               provider: pinned.inference.provider,
               model: entry.message.model,
+              ...(pinned.inference.apiKeySecret === undefined
+                ? {}
+                : { apiKeySecret: pinned.inference.apiKeySecret }),
               usage: entry.message.usage,
               createdAt: entry.timestamp,
             }),

@@ -63,7 +63,7 @@ import {
 import { inference } from "../engine/inference";
 import { type Action, nextAction } from "../engine/next-action";
 import type { Tool } from "../engine/tool";
-import type { InferenceProvider } from "../ports/inference-provider";
+import { InferenceKeyError, type InferenceProvider } from "../ports/inference-provider";
 import { ProviderConfigError } from "../ports/provider-config-error";
 import { SandboxProvisionError } from "../ports/sandbox-provider";
 import {
@@ -84,6 +84,25 @@ export interface StepDeps {
    *  sessions on one worker run on different vendors; the keys are the
    *  whole of what this worker serves (see unservedProvider). */
   providers: ReadonlyMap<string, InferenceProvider>;
+  /** The adapter for a config that names its own key
+   *  (`inference.apiKeySecret`): the host reads the key from the
+   *  namespace's secret store and binds the provider's adapter to it.
+   *  Such a config never runs on `providers`, whose adapters hold the
+   *  worker's keys. An InferenceKeyError is the session's trouble — no
+   *  such key, no secret store, no such provider — and the step commits
+   *  it, ending the run as "error". A ProviderConfigError is the
+   *  worker's and takes the crash path. Any other rejection is taken as
+   *  passing — the secret store down, a rate limit — and retried, with
+   *  backoff, for as long as the step holds its lease (see
+   *  keyedProvider). Absent = this worker serves no such config, and
+   *  the run ends saying so. */
+  resolveKeyedProvider?: (
+    namespace: string,
+    inference: InferenceConfig,
+  ) => Promise<InferenceProvider>;
+  /** Told of each key read about to be retried, and how long until the
+   *  retry — the host's to log, as onBindRetry is. */
+  onKeyRetry?: (ref: SessionRef, error: unknown, retryInMs: number) => void;
   /** Static tool declarations for the inference branch. Declaring tools
    *  never needs a sandbox, so an inference-only turn never pays for
    *  one — the ensure-on-claim half of the ratified lifecycle. */
@@ -482,25 +501,34 @@ export async function runStep(
       // and are consumed by it.
       const pending = await store.pendingInputs(item);
       const steering = pending.map((input) => input.message);
-      // `provider` is read here and nowhere else: it picks the adapter
-      // and stops — it never joins the request (see the port). A
-      // provider this worker did not wire fails the step in the commit,
-      // not in a throw (see unservedProvider).
-      const provider = deps.providers.get(config.inference.provider);
-      const message = provider
-        ? await inference(
-            { provider, onDelta: deps.onDelta },
-            {
-              model: config.inference.model,
-              maxTokens: config.inference.maxTokens,
-              temperature: config.inference.temperature,
-              system: config.systemPrompt,
-              context: buildContext(entries, steering),
-              tools: deps.toolSpecs,
-            },
-            step.signal,
-          )
-        : unservedProvider(config.inference, deps.providers);
+      // `provider` and `apiKeySecret` are read here and nowhere else:
+      // they pick the adapter and stop — neither joins the request (see
+      // the port). A config naming its own key runs on that key or not
+      // at all, never on the worker's. A provider this worker did not
+      // wire, or a key that can't be had, fails the step in the commit,
+      // not in a throw (see failedInference).
+      const provider =
+        config.inference.apiKeySecret === undefined
+          ? (deps.providers.get(config.inference.provider) ??
+            unservedProvider(config.inference, deps.providers))
+          : await keyedProvider(deps, item, session.namespace, config.inference, step.signal);
+      // The step stopped while the key was being read: dropped, below.
+      if (provider === undefined) return;
+      const message =
+        typeof provider === "string"
+          ? failedInference(config.inference, provider)
+          : await inference(
+              { provider, onDelta: deps.onDelta },
+              {
+                model: config.inference.model,
+                maxTokens: config.inference.maxTokens,
+                temperature: config.inference.temperature,
+                system: config.systemPrompt,
+                context: buildContext(entries, steering),
+                tools: deps.toolSpecs,
+              },
+              step.signal,
+            );
       append = [...steering, message];
       consumeInputs = pending.map((input) => input.id);
       tail = message;
@@ -583,23 +611,72 @@ function tap<T>(fn: ((arg: T) => Promise<void>) | undefined, arg: T): void {
   }
 }
 
+/** The longest wait between two tries of a failing key read. */
+const KEY_RETRY_CAP_MS = 30_000;
+
 /**
- * The step's outcome for a provider this worker didn't wire: an
+ * The adapter for a config that names its own key, or why there can
+ * never be one: an InferenceKeyError's reason, returned, not thrown,
+ * for the step to commit. A ProviderConfigError is rethrown, the crash
+ * path.
+ * Any other failure is retried after 1s, 2s, 4s… (capped) under the
+ * step's heartbeat, as a failing bind is (see bindHeld): the secret
+ * store's outage or rate limit passes, and the step runs once it has.
+ * Rethrown instead, it would take the crash path — the worker exiting
+ * over every other claim it holds. Undefined once `signal` aborts (the
+ * lease lost, the drain's deadline): the step is dropped, and the
+ * re-claim reads the key again.
+ */
+async function keyedProvider(
+  deps: StepDeps,
+  ref: SessionRef,
+  namespace: string,
+  inference: InferenceConfig,
+  signal: AbortSignal,
+): Promise<InferenceProvider | string | undefined> {
+  if (!deps.resolveKeyedProvider) {
+    return `inference.apiKeySecret names ${inference.apiKeySecret}, and this worker reads no keys from a secret store`;
+  }
+  for (let wait = 1_000; ; wait = Math.min(wait * 2, KEY_RETRY_CAP_MS)) {
+    try {
+      return await deps.resolveKeyedProvider(namespace, inference);
+    } catch (err) {
+      if (err instanceof InferenceKeyError) return err.message;
+      if (err instanceof ProviderConfigError) throw err;
+      if (signal.aborted) return undefined;
+      try {
+        deps.onKeyRetry?.(ref, err, wait);
+      } catch {
+        // The host's tap: its failure must not take the crash path.
+      }
+      await sleep(wait, signal);
+      if (signal.aborted) return undefined;
+    }
+  }
+}
+
+/** Why a provider this worker didn't wire can't serve the config. */
+function unservedProvider(
+  inference: InferenceConfig,
+  providers: ReadonlyMap<string, InferenceProvider>,
+): string {
+  const served = [...providers.keys()].sort().join(", ") || "none";
+  return `no inference provider "${inference.provider}" on this worker (it serves: ${served})`;
+}
+
+/**
+ * The step's outcome for a config no adapter can serve: an
  * error-stopped message, committed, so the run ends "error" with the
  * reason in the log. Not a throw — an uncommitted item is re-claimed on
  * lease expiry by workers with the same env, and would cycle forever.
  */
-function unservedProvider(
-  inference: InferenceConfig,
-  providers: ReadonlyMap<string, InferenceProvider>,
-): AssistantMessage {
-  const served = [...providers.keys()].sort().join(", ") || "none";
+function failedInference(inference: InferenceConfig, reason: string): AssistantMessage {
   return {
     role: "assistant",
     content: [],
     model: inference.model,
     stopReason: "error",
-    errorMessage: `no inference provider "${inference.provider}" on this worker (it serves: ${served})`,
+    errorMessage: reason,
   };
 }
 

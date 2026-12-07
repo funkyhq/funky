@@ -25,6 +25,7 @@ import {
   type Claim,
   type DriverDeps,
   FencedError,
+  InferenceKeyError,
   type InferenceProvider,
   ProviderConfigError,
   runDriver,
@@ -382,6 +383,151 @@ describe("driver steps over the pg store", () => {
     };
     await runStep(rejecting, await claim(sessionRef), 60_000);
     expect(calls).toBe(2);
+  });
+
+  describe("a config that names its own key", () => {
+    const ownKey = { ...inferenceConfig, apiKeySecret: "MY_KEY" };
+
+    it("runs on the adapter the host binds to that key, never on the worker's", async () => {
+      const sessionRef = await newSession(ownKey);
+      const workers = scriptedProvider([sayText("on the worker's key")]);
+      const keyed = scriptedProvider([sayText("on my key")]);
+      const asked: unknown[] = [];
+      const handed: UsageEvent[][] = [];
+      const deps: StepDeps = {
+        store,
+        providers: serving(workers),
+        resolveKeyedProvider: async (namespace, inference) => {
+          asked.push([namespace, inference.provider, inference.apiKeySecret]);
+          return keyed;
+        },
+        toolSpecs: [],
+        deliverUsage: async (events) => void handed.push(events),
+      };
+
+      await store.intake(sessionRef, user("go"));
+      await runStep(deps, await claim(sessionRef), 60_000);
+
+      expect(asked).toEqual([[DEFAULT_NAMESPACE, "scripted", "MY_KEY"]]);
+      expect(workers.requests).toHaveLength(0);
+      // The key picked the adapter and stopped: the request is the same.
+      expect(keyed.requests[0]).toMatchObject({ model: "scripted-1", maxTokens: 512 });
+      expect(keyed.requests[0]).not.toHaveProperty("apiKeySecret");
+      // The usage event says whose key the call was made with.
+      expect(handed[0]?.[0]).toMatchObject({ kind: "tokens", apiKeySecret: "MY_KEY" });
+    });
+
+    it("ends the run with the reason when the key can't be had, and never falls back to the worker's", async () => {
+      const sessionRef = await newSession(ownKey);
+      const workers = scriptedProvider([sayText("on the worker's key")]);
+      const deps: StepDeps = {
+        store,
+        providers: serving(workers),
+        resolveKeyedProvider: async () => {
+          throw new InferenceKeyError("secret not found: MY_KEY");
+        },
+        toolSpecs: [],
+      };
+
+      await store.intake(sessionRef, user("go"));
+      await runStep(deps, await claim(sessionRef), 60_000);
+
+      expect(workers.requests).toHaveLength(0);
+      const log = messages(await store.readEntries(sessionRef));
+      expect(log.at(-1)).toMatchObject({
+        role: "assistant",
+        stopReason: "error",
+        errorMessage: "secret not found: MY_KEY",
+      });
+      // The run is over: the next message starts a new one.
+      expect((await store.intake(sessionRef, user("again"))).kind).toBe("started");
+    });
+
+    it("ends the run on a worker that reads no keys", async () => {
+      const sessionRef = await newSession(ownKey);
+      const workers = scriptedProvider([sayText("on the worker's key")]);
+      await store.intake(sessionRef, user("go"));
+      await runStep(
+        { store, providers: serving(workers), toolSpecs: [] },
+        await claim(sessionRef),
+        60_000,
+      );
+
+      expect(workers.requests).toHaveLength(0);
+      expect(messages(await store.readEntries(sessionRef)).at(-1)).toMatchObject({
+        stopReason: "error",
+        errorMessage: expect.stringContaining("MY_KEY"),
+      });
+    });
+
+    it("retries a key read that fails in passing, and runs once it succeeds", async () => {
+      const sessionRef = await newSession(ownKey);
+      const keyed = scriptedProvider([sayText("ok")]);
+      const retries: number[] = [];
+      let reads = 0;
+      const deps: StepDeps = {
+        store,
+        providers: new Map(),
+        resolveKeyedProvider: async () => {
+          if (++reads === 1) throw new Error("secret store: 429");
+          return keyed;
+        },
+        onKeyRetry: (_ref, _error, retryInMs) => {
+          retries.push(retryInMs);
+          throw new Error("host exploded"); // the tap's failure changes nothing
+        },
+        toolSpecs: [],
+      };
+
+      await store.intake(sessionRef, user("go"));
+      await runStep(deps, await claim(sessionRef), 60_000);
+
+      expect(reads).toBe(2);
+      expect(retries).toEqual([1_000]);
+      expect(messages(await store.readEntries(sessionRef)).at(-1)).toMatchObject({
+        role: "assistant",
+        stopReason: "end_turn",
+      });
+    });
+
+    it("drops the step, uncommitted, when it is stopped while the key read keeps failing", async () => {
+      const sessionRef = await newSession(ownKey);
+      const abort = new AbortController();
+      const deps: StepDeps = {
+        store,
+        providers: new Map(),
+        resolveKeyedProvider: async () => {
+          throw new Error("secret store unreachable");
+        },
+        onKeyRetry: () => abort.abort(), // the drain's deadline, mid-wait
+        toolSpecs: [],
+      };
+
+      await store.intake(sessionRef, user("go"));
+      const held = await claim(sessionRef);
+      await runStep(deps, held, 60_000, undefined, abort.signal);
+
+      // Nothing was appended, and the item is still the claimer's to release.
+      expect(messages(await store.readEntries(sessionRef))).toHaveLength(1);
+      await store.releaseItem(held.item, held.token);
+      expect((await claim(sessionRef)).item.type).toBe("inference");
+    });
+
+    it("takes the crash path when the secret store refuses the worker's own identity", async () => {
+      const sessionRef = await newSession(ownKey);
+      const deps: StepDeps = {
+        store,
+        providers: new Map(),
+        resolveKeyedProvider: async () => {
+          throw new ProviderConfigError("infisical: 401");
+        },
+        toolSpecs: [],
+      };
+      await store.intake(sessionRef, user("go"));
+      await expect(runStep(deps, await claim(sessionRef), 60_000)).rejects.toThrow(
+        ProviderConfigError,
+      );
+    });
   });
 
   it("hands each commit's usage events to deliverUsage, and never waits on it", async () => {

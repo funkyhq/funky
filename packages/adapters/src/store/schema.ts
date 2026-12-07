@@ -283,6 +283,9 @@ export const usageEvents = pgTable(
     entryId: text("entry_id"),
     provider: text("provider"),
     model: text("model"),
+    // The namespace's key the call was made with, by name; NULL = the
+    // worker's key.
+    apiKeySecret: text("api_key_secret"),
     usage: jsonb("usage").$type<Usage>(),
     // A tokens event's entry timestamp; a runtime event's item start.
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),

@@ -41,7 +41,7 @@ import {
   type StoreDb,
 } from "@funky/adapters";
 import { loadConfig } from "./config";
-import { wireProviders } from "./providers";
+import { keyedProviders, wireProviders } from "./providers";
 
 const cfg = loadConfig();
 
@@ -58,6 +58,10 @@ const secrets = cfg.infisical ? createInfisicalSecretProvider(cfg.infisical) : n
 // The registry the driver routes each claim's `inference.provider` on:
 // its keys are the providers this worker serves, nothing more.
 const providers = wireProviders(cfg.providerKeys);
+// A config that names its own key (`inference.apiKeySecret`) runs on an
+// adapter bound to that key, read from the same secret store and kept
+// for a minute (providers.ts KEY_TTL_MS).
+const resolveKeyedProvider = keyedProviders(secrets);
 // The usage webhook, when one is configured. Off, commits still record
 // their usage in the store, and nothing leaves the worker.
 const usage = cfg.usageWebhook
@@ -69,6 +73,13 @@ const usage = cfg.usageWebhook
 const deps: DriverDeps = {
   store,
   providers,
+  resolveKeyedProvider,
+  // A key read the driver rides out, logged like a bind's below.
+  onKeyRetry: (ref, error, retryInMs) =>
+    console.error(
+      `worker: reading the inference key of session ${ref.sessionId} failed, retrying in ${retryInMs}ms:`,
+      error,
+    ),
   toolSpecs: sandboxToolSpecs,
   // Ensure-on-claim: the loop calls this only for an execute_tools item
   // that will actually execute. The sandbox comes from the agent config

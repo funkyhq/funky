@@ -1,5 +1,12 @@
 import { z } from "zod";
-import { Credentials, NetworkPolicy, Packages, Resources, SetupCommands } from "./environment";
+import {
+  Credentials,
+  NetworkPolicy,
+  Packages,
+  Resources,
+  SecretName,
+  SetupCommands,
+} from "./environment";
 import { JsonValue, Usage, UserMessage } from "./messages";
 import { InferenceConfig } from "./inference";
 
@@ -329,6 +336,9 @@ export const TokenUsageEvent = UsageEventRef.extend({
   // message names.
   provider: z.string(),
   model: z.string(),
+  // The session's pinned `inference.apiKeySecret`: the name of the
+  // namespace's key the call was made with. Absent = the worker's key.
+  apiKeySecret: SecretName.optional(),
   usage: Usage,
   // The message entry's timestamp: when the usage was committed, not
   // when it was delivered.
