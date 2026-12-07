@@ -205,7 +205,7 @@ A config can run on a key of its namespace's instead of the worker's. Store the 
 ```json
 "inference": {
   "provider": "openai",
-  "model": "gpt-5.5",
+  "model": "gpt-5",
   "apiKeySecret": "OPENAI_KEY"
 }
 ```
