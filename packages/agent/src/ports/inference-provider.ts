@@ -34,3 +34,15 @@ export interface StreamRequest {
   context: AgentMessage[];
   tools: ToolSpec[];
 }
+
+/**
+ * Why a config's own key (`inference.apiKeySecret`) can never serve it:
+ * the namespace stores no key under the name, the worker has no secret
+ * store, or the worker has no adapter for the config's provider. The
+ * session's trouble, not the worker's: its pinned config asks for the
+ * same key on every claim, so the driver commits the reason and ends
+ * the run rather than retry (compare SandboxProvisionError). Hosts MUST
+ * throw it only for an answer no retry can change — never for the
+ * secret store unreachable or rate limited, which the driver rides out.
+ */
+export class InferenceKeyError extends Error {}

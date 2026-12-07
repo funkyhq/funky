@@ -162,6 +162,8 @@ calls), sent when the worker commits it:
 ```
 
 `usage` is the counts the provider reported, as `GET /v1/sessions/$SID/usage` lists them.
+A `tokens` event for a call made with [a key of the namespace's own](#a-key-of-your-own)
+also carries `"apiKeySecret"`, the secret's name; without it, the call used the worker's key.
 A runtime event's span runs from when the step was queued to when it was committed, and a
 run's steps meet end to end, so its runtime events add up to the run (the `runtimeSeconds`
 above). `resources` is the sandbox size the session's agent config version asks for, with
@@ -194,6 +196,29 @@ the session's config names, so one stack runs sessions on different vendors side
 
 Inference goes through the [Vercel AI SDK](https://ai-sdk.dev) behind a vendor-neutral
 port.
+
+#### A key of your own
+
+A config can run on a key of its namespace's instead of the worker's. Store the key as a
+[secret](#secrets), then name it in the config:
+
+```json
+"inference": {
+  "provider": "openai",
+  "model": "gpt-5",
+  "apiKeySecret": "OPENAI_KEY"
+}
+```
+
+Every model call the config's sessions make then uses that key, on your account with the
+vendor. This works for any provider in the table, whether or not the worker has a key of
+its own for it. The worker's key is never used instead: if the secret isn't stored, or the
+vendor rejects the key, the run ends with the reason as its error. The worker reads a key
+from the secret store at most once a minute, so a replaced key takes up to a minute to
+apply, and a deleted one can be used for up to a minute more. A session keeps the config
+version it started on, so adding or changing `apiKeySecret` applies to sessions created
+afterwards. A [usage event](#usage-webhook) for a call made with your key carries the
+secret's name as `apiKeySecret`.
 
 Every Anthropic call opts into prompt caching (Anthropic's automatic caching, 5-minute
 lifetime). A run resends its conversation on each step, so when steps follow within five

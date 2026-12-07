@@ -2138,6 +2138,30 @@ export function describeStoreConformance(
         expect(new Set(committed.usage.map((e) => e.eventId)).size).toBe(3);
       });
 
+      it("names the key a tokens event's call was made with, when the pinned config names its own", async () => {
+        const agentConfigRef = await newAgent({
+          inference: { provider: "fake", model: "scripted", apiKeySecret: "MY_KEY" },
+        });
+        const sessionRef = await newSessionOn(agentConfigRef);
+        const claim = await startAndClaim(sessionRef);
+        const committed = await store.commitStep({
+          ...claim,
+          append: [{ ...assistant("done"), usage }],
+          next: { kind: "end_run", status: "completed" },
+        });
+        expect(committed.usage[0]).toMatchObject({ kind: "tokens", apiKeySecret: "MY_KEY" });
+        // The outbox hands on the same event; a runtime event names no key.
+        clock.advance(USAGE_HANDOFF_MS);
+        const claimed = (await store.claimUsage({ limit: 10, leaseMs: 60_000 })).map(
+          (claim) => claim.event,
+        );
+        expect(claimed.find((e) => e.kind === "tokens")).toMatchObject({ apiKeySecret: "MY_KEY" });
+        expect(claimed.find((e) => e.kind === "runtime")).not.toHaveProperty("apiKeySecret");
+        // The worker's key: no name on the event at all.
+        const { event } = await commitWithUsage();
+        expect(event).not.toHaveProperty("apiKeySecret");
+      });
+
       it("records a runtime event for every item a commit closes, its span end to end with the next", async () => {
         const sessionRef = await newSession();
         await store.intake(sessionRef, user("go"));
