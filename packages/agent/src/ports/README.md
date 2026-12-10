@@ -10,6 +10,7 @@ what they are.
 | `InferenceProvider` | one request in, one live stream of increments out                    |
 | `SandboxProvider`   | sandboxes by id: create, reattach, list; commands and files in one   |
 | `SecretProvider`    | a namespace's keys: the api writes them, the worker reads them       |
+| `SkillArchives`     | a namespace's skill files: the api puts them, the worker gets them   |
 | `Store`             | the single source of truth: 27 methods, two write paths              |
 | `UsageSink`         | one usage event out to a metering receiver; resolves once it took it |
 
@@ -31,6 +32,6 @@ Why the ports live here and not elsewhere:
   for free from here.
 
 Adapters are held to these contracts behaviorally, not just structurally:
-the Store and SecretProvider conformance suites (in `packages/adapters`)
-run against every implementation on every binding. If a port's jsdoc
-promises it, the suite pins it.
+the Store, SecretProvider and SkillArchives conformance suites (in
+`packages/adapters`) run against every implementation on every binding.
+If a port's jsdoc promises it, the suite pins it.

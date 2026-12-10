@@ -6,6 +6,8 @@ export { createInfisicalSecretProvider } from "./secrets/infisical";
 export type { InfisicalSecretProviderOptions } from "./secrets/infisical";
 export { createMemorySecretProvider } from "./secrets/memory";
 export type { MemorySecretProviderOptions } from "./secrets/memory";
+export { createDirectorySkillArchives } from "./skills/directory";
+export type { DirectorySkillArchivesOptions } from "./skills/directory";
 export { createPgStore } from "./store/pg";
 export type { PgStoreOptions, StoreDb } from "./store/pg";
 export { createHttpUsageSink, signUsageBody } from "./usage/http";

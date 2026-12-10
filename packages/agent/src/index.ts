@@ -35,6 +35,7 @@ export type {
 } from "./ports/sandbox-provider";
 export { SecretNotFoundError, secretValueProblem } from "./ports/secret-provider";
 export type { SecretInfo, SecretProvider, SecretRef } from "./ports/secret-provider";
+export type { SkillArchiveRef, SkillArchives } from "./ports/skill-archives";
 export {
   ArchivedError,
   FencedError,
