@@ -39,6 +39,7 @@ import {
 } from "@funky/agent";
 import {
   createDirectorySkillArchives,
+  createGcsSkillArchives,
   createE2bProvider,
   createHttpUsageSink,
   createInfisicalSecretProvider,
@@ -60,10 +61,15 @@ const sandboxes = createE2bProvider({ apiKey: cfg.e2bApiKey, timeoutMs: cfg.sand
 // writes to. None configured fails only the runs whose config has
 // credentials.
 const secrets = cfg.infisical ? createInfisicalSecretProvider(cfg.infisical) : null;
-// Where sessions' skills are read from: the directory the api's
-// /v1/skills writes to, mounted here as well. None configured fails
-// only the runs of sessions that have skills.
-const skillArchives = cfg.skillsDir ? createDirectorySkillArchives({ dir: cfg.skillsDir }) : null;
+// Where sessions' skills are read from: the bucket the api's /v1/skills
+// writes to, or its directory, mounted here as well. None configured
+// fails only the runs of sessions that have skills.
+const skillArchives = cfg.skillsBucket
+  ? createGcsSkillArchives({ bucket: cfg.skillsBucket })
+  : cfg.skillsDir
+    ? createDirectorySkillArchives({ dir: cfg.skillsDir })
+    : null;
+const skillStorage = cfg.skillsBucket ? `gs://${cfg.skillsBucket}` : (cfg.skillsDir ?? "off");
 // The registry the driver routes each claim's `inference.provider` on:
 // its keys are the providers this worker serves, nothing more.
 const providers = wireProviders(cfg.providerKeys);
@@ -160,7 +166,7 @@ console.log(
     `concurrency=${cfg.concurrency} lease=${cfg.leaseMs}ms ` +
     `idlePoll=${cfg.idlePollMs}ms drain=${cfg.drainMs}ms bindTimeout=${cfg.bindTimeoutMs}ms ` +
     `secrets=${secrets ? "infisical" : "off"} usageWebhook=${usage ? "on" : "off"} ` +
-    `skills=${cfg.skillsDir ?? "off"})`,
+    `skills=${skillStorage})`,
 );
 // N drivers over one store and one drain signal: each counts the drain
 // budget down on its own from the shared signal and awaits its own

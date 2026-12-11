@@ -46,6 +46,7 @@ describe("loadConfig — valid input", () => {
       infisical: null,
       usageWebhook: null,
       skillsDir: null,
+      skillsBucket: null,
     });
   });
 
@@ -54,6 +55,16 @@ describe("loadConfig — valid input", () => {
       "/var/lib/funky/skills",
     );
     expect(loadConfig({ ...BASE, FUNKY_SKILLS_DIR: "  " }).skillsDir).toBeNull();
+  });
+
+  it("reads FUNKY_SKILLS_BUCKET as the skill storage, and a blank one as unset", () => {
+    const cfg = loadConfig({ ...BASE, FUNKY_SKILLS_BUCKET: "my-skills" });
+    expect(cfg.skillsBucket).toBe("my-skills");
+    expect(cfg.skillsDir).toBeNull();
+    expect(loadConfig({ ...BASE, FUNKY_SKILLS_BUCKET: " " }).skillsBucket).toBeNull();
+    expect(
+      loadConfig({ ...BASE, FUNKY_SKILLS_DIR: "/skills", FUNKY_SKILLS_BUCKET: "" }),
+    ).toMatchObject({ skillsDir: "/skills", skillsBucket: null });
   });
 
   it("parses the numeric knobs", () => {
@@ -218,6 +229,24 @@ describe("loadConfig — usage webhook", () => {
 });
 
 describe("loadConfig — invalid input", () => {
+  it("exits on both a skills directory and a skills bucket", () => {
+    const env = { ...BASE, FUNKY_SKILLS_DIR: "/skills", FUNKY_SKILLS_BUCKET: "my-skills" };
+    expect(() => loadConfig(env)).toThrow("process.exit(1)");
+    expect(errorSpy.mock.calls.flat().join("\n")).toContain(
+      "FUNKY_SKILLS_BUCKET: set this or FUNKY_SKILLS_DIR, not both",
+    );
+  });
+
+  it.each(["gs://my-skills", "my-skills/archives", "My-Skills", "ab", "-my-skills"])(
+    "exits on a skills bucket that is not a bucket's name: %s",
+    (value) => {
+      expect(() => loadConfig({ ...BASE, FUNKY_SKILLS_BUCKET: value })).toThrow("process.exit(1)");
+      expect(errorSpy.mock.calls.flat().join("\n")).toContain(
+        "FUNKY_SKILLS_BUCKET: must be a bucket's name",
+      );
+    },
+  );
+
   it.each(["DATABASE_URL", "E2B_API_KEY"] as const)("exits when %s is missing", (key) => {
     const env: Record<string, string> = { ...BASE };
     delete env[key];
