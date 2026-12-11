@@ -13,7 +13,7 @@ export type ErrorType =
 
 export function errorResponse(
   c: Context,
-  status: 400 | 401 | 404 | 409 | 500,
+  status: 400 | 401 | 404 | 409 | 413 | 500,
   type: ErrorType,
   message: string,
 ) {
