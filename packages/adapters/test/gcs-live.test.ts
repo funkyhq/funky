@@ -16,7 +16,9 @@
 //   GCS_LIVE_BUCKET=scratch GCS_LIVE_BASE_URL=http://localhost:4443 \
 //     pnpm --filter @funky/adapters test gcs-live
 //
-// Every object the run uploads is deleted at the end.
+// Every object the run uploads is deleted at the end. Against the real
+// service the run sends about 600 requests one after another and
+// downloads about 200 MiB: two to four minutes from a laptop.
 
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -30,7 +32,7 @@ if (!bucket) {
     it("skipped — set GCS_LIVE_BUCKET to run", () => {});
   });
 } else {
-  vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
+  vi.setConfig({ testTimeout: 300_000, hookTimeout: 300_000 });
   const baseUrl = process.env.GCS_LIVE_BASE_URL || "https://storage.googleapis.com";
   const token = process.env.GCS_LIVE_TOKEN || "emulator";
   if (!process.env.GCS_LIVE_TOKEN && !process.env.GCS_LIVE_BASE_URL) {
@@ -78,11 +80,15 @@ if (!bucket) {
   });
 
   afterAll(async () => {
+    const left: string[] = [];
     for (const name of uploaded) {
-      await fetch(
+      const response = await fetch(
         `${baseUrl}/storage/v1/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(name)}`,
         { method: "DELETE", headers: { authorization: `Bearer ${token}` } },
       );
+      await response.arrayBuffer();
+      if (!response.ok) left.push(`${name} (${response.status})`);
     }
+    expect(left, "objects this run could not delete").toEqual([]);
   });
 }

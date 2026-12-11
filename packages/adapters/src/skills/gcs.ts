@@ -102,7 +102,7 @@ export function createGcsSkillArchives(options: GcsSkillArchivesOptions): SkillA
       );
       // 412: the object is there, so these bytes are already stored.
       if (response.ok || response.status === 412) {
-        await response.body?.cancel().catch(() => {});
+        await discard(response);
         return digest;
       }
       throw response.status === 404 ? missingBucket() : await failure("an upload", response);
@@ -116,13 +116,13 @@ export function createGcsSkillArchives(options: GcsSkillArchivesOptions): SkillA
       );
       if (response.ok) return new Uint8Array(await response.arrayBuffer());
       if (response.status !== 404) throw await failure("a download", response);
-      await response.body?.cancel().catch(() => {});
+      await discard(response);
 
       // No such object, or no such bucket: the archive is absent only if
       // the bucket is there.
       const listing = await request(`${base}/storage/v1/b/${bucket}/o?maxResults=1&fields=kind`);
       if (listing.ok) {
-        await listing.body?.cancel().catch(() => {});
+        await discard(listing);
         return undefined;
       }
       throw listing.status === 404 ? missingBucket() : await failure("a listing", listing);
@@ -161,7 +161,7 @@ function metadataAccessToken(
       );
     }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
+      await discard(response);
       throw new Error(
         `skill archives: no access token, the metadata server answered ${response.status}`,
       );
@@ -180,6 +180,14 @@ function metadataAccessToken(
     fetching ??= fetchToken().finally(() => (fetching = undefined));
     return fetching;
   };
+}
+
+/** Read an answer nobody needs to its end. These are a few hundred
+ *  bytes, and reading them is what lets the next request use the same
+ *  connection: an answer dropped unread takes its connection with it,
+ *  and the next request pays for a new one. */
+async function discard(response: Response): Promise<void> {
+  await response.arrayBuffer().catch(() => {});
 }
 
 function sha256(data: string | Uint8Array): string {
