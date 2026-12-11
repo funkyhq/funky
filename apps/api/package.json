@@ -19,8 +19,10 @@
     "drizzle-orm": "^1.0.0-beta.2",
     "e2b": "^2.33.0",
     "hono": "^4.12.27",
+    "modern-tar": "^0.8.7",
     "pg": "^8.22.0",
     "uuid": "^13.0.0",
+    "yaml": "^2.9.1",
     "zod": "^4.0.0"
   },
   "devDependencies": {
