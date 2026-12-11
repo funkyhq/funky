@@ -6,20 +6,26 @@ import type {
   CountActiveSessionsRequest,
   CreateAgentConfigRequest,
   CreateSessionRequest,
+  CreateSkillRequest,
   CreateTaskRequest,
   EntryUsage,
   InputId,
   IntakeResult,
   ListAgentConfigsRequest,
   ListSessionsRequest,
+  ListSkillsRequest,
   ListTasksRequest,
   PendingInput,
   Session,
   SessionEntry,
   SessionRef,
+  Skill,
+  SkillRef,
+  SkillVersionRef,
   Task,
   TaskRef,
   UpdateAgentConfigRequest,
+  UpdateSkillRequest,
   UsageEvent,
   UsageEventRef,
   UsageSummary,
@@ -155,6 +161,30 @@ export interface Store {
    *  nothing with it — a caller that caps concurrent runs compares the
    *  count to its own limit before it sends work. */
   countActiveSessions(req: CountActiveSessionsRequest): Promise<number>;
+
+  // --- skills ---
+
+  /** Create a skill at version 1. Namespace must be specified. Every
+   *  call makes a new skill with an id of its own, whatever its name: a
+   *  name is not unique, so a second create of one is a second skill,
+   *  never a new version of the first — that is an updateSkill. */
+  createSkill(req: CreateSkillRequest): Promise<SkillRef>;
+  /** Returns the skill at its latest version, or at the exact version
+   *  when the ref specifies one. An unknown or foreign skill, or a
+   *  version it never had, is undefined. */
+  getSkill(ref: SkillRef | SkillVersionRef): Promise<Skill | undefined>;
+  /**
+   * Add a version to one namespace's skill: the next number, holding
+   * this description and archive. Every call adds one, a repeat of the
+   * current version included — the store does not compare uploads.
+   * Earlier versions are never changed and stay readable, and the name
+   * is the skill's, so no update moves it. Concurrent updates each get
+   * a version of their own. An unknown or foreign id is undefined.
+   */
+  updateSkill(ref: SkillRef, req: UpdateSkillRequest): Promise<Skill | undefined>;
+  /** One namespace's skills, each at its latest version, newest skill
+   *  first — see ListSkillsRequest. */
+  listSkills(req: ListSkillsRequest): Promise<Skill[]>;
 
   // --- tasks ---
 

@@ -46,6 +46,7 @@ import {
   CountActiveSessionsRequest,
   CreateAgentConfigRequest,
   CreateSessionRequest,
+  CreateSkillRequest,
   CreateTaskRequest,
   DEFAULT_RESOURCES,
   EntryUsage,
@@ -53,14 +54,19 @@ import {
   type JsonValue,
   ListAgentConfigsRequest,
   ListSessionsRequest,
+  ListSkillsRequest,
   ListTasksRequest,
   PendingInput,
   Session,
   SessionEntry,
   SessionRef,
+  Skill,
+  SkillRef,
+  SkillVersionRef,
   Task,
   TaskRef,
   UpdateAgentConfigRequest,
+  UpdateSkillRequest,
   UsageEvent,
   UsageEventRef,
   UsageSummary,
@@ -84,6 +90,8 @@ import {
   pendingInputs,
   sessionEntries,
   sessions,
+  skills,
+  skillVersions,
   tasks,
   usageEvents,
   workItems,
@@ -151,6 +159,44 @@ const toAgentConfig = (row: AgentConfigRow): AgentConfig =>
     updatedAt: iso(row.updatedAt),
     // SQL NULL is the absence of an archive, and absence stays absent.
     ...(row.archivedAt === null ? {} : { archivedAt: iso(row.archivedAt) }),
+  });
+
+const skillColumns = {
+  id: skills.id,
+  namespace: skills.namespace,
+  name: skills.name,
+  createdAt: skills.createdAt,
+  version: skillVersions.version,
+  description: skillVersions.description,
+  archive: skillVersions.archive,
+  updatedAt: skillVersions.createdAt,
+};
+
+const currentSkillVersion = and(
+  eq(skillVersions.namespace, skills.namespace),
+  eq(skillVersions.skillId, skills.id),
+  eq(skillVersions.version, skills.currentVersion),
+);
+
+const toSkill = (row: {
+  id: string;
+  namespace: string;
+  name: string;
+  createdAt: Date;
+  version: number;
+  description: string;
+  archive: string;
+  updatedAt: Date;
+}): Skill =>
+  Skill.parse({
+    namespace: row.namespace,
+    skillId: row.id,
+    name: row.name,
+    description: row.description,
+    archive: row.archive,
+    version: row.version,
+    createdAt: iso(row.createdAt),
+    updatedAt: iso(row.updatedAt),
   });
 
 const toSession = (row: typeof sessions.$inferSelect): Session =>
@@ -271,7 +317,7 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
    * newest (and drizzle's and() drops it).
    */
   async function olderThanCursor(
-    table: typeof agentConfigs | typeof sessions | typeof tasks,
+    table: typeof agentConfigs | typeof sessions | typeof skills | typeof tasks,
     scope: SQL,
     after: string | undefined,
   ): Promise<SQL | undefined> {
@@ -664,6 +710,103 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
         .orderBy(desc(agentConfigs.createdAt), desc(agentConfigs.id))
         .limit(parsed.limit);
       return rows.map(toAgentConfig);
+    },
+
+    async createSkill(req) {
+      const parsed = CreateSkillRequest.parse(req);
+      const id = randomUUID();
+      const timestamp = now();
+      await db.transaction(async (tx) => {
+        await tx.insert(skills).values({
+          id,
+          namespace: parsed.namespace,
+          name: parsed.name,
+          currentVersion: 1,
+          createdAt: timestamp,
+        });
+        await tx.insert(skillVersions).values({
+          namespace: parsed.namespace,
+          skillId: id,
+          version: 1,
+          description: parsed.description,
+          archive: parsed.archive,
+          createdAt: timestamp,
+        });
+      });
+      return SkillRef.parse({ namespace: parsed.namespace, skillId: id });
+    },
+
+    async getSkill(ref) {
+      const version =
+        "version" in ref && ref.version !== undefined
+          ? SkillVersionRef.parse(ref).version
+          : undefined;
+      const parsed = SkillRef.parse(ref);
+      const requestedVersion =
+        version !== undefined
+          ? and(
+              eq(skillVersions.namespace, skills.namespace),
+              eq(skillVersions.skillId, skills.id),
+              eq(skillVersions.version, version),
+            )
+          : currentSkillVersion;
+      const [row] = await db
+        .select(skillColumns)
+        .from(skills)
+        .innerJoin(skillVersions, requestedVersion)
+        .where(and(eq(skills.id, parsed.skillId), eq(skills.namespace, parsed.namespace)));
+      return row === undefined ? undefined : toSkill(row);
+    },
+
+    async updateSkill(ref, req) {
+      const { namespace, skillId } = SkillRef.parse(ref);
+      const parsed = UpdateSkillRequest.parse(req);
+      return db.transaction(async (tx) => {
+        // Moving the identity's pointer locks the skill's row, so
+        // concurrent uploads take their numbers one after another; the
+        // snapshot is inserted before the transaction commits.
+        const [identity] = await tx
+          .update(skills)
+          .set({ currentVersion: sql`${skills.currentVersion} + 1` })
+          .where(and(eq(skills.id, skillId), eq(skills.namespace, namespace)))
+          .returning({
+            id: skills.id,
+            namespace: skills.namespace,
+            name: skills.name,
+            createdAt: skills.createdAt,
+            version: skills.currentVersion,
+          });
+        if (identity === undefined) return undefined;
+        const updatedAt = now();
+        await tx.insert(skillVersions).values({
+          namespace: identity.namespace,
+          skillId: identity.id,
+          version: identity.version,
+          description: parsed.description,
+          archive: parsed.archive,
+          createdAt: updatedAt,
+        });
+        return toSkill({
+          ...identity,
+          description: parsed.description,
+          archive: parsed.archive,
+          updatedAt,
+        });
+      });
+    },
+
+    async listSkills(req) {
+      const parsed = ListSkillsRequest.parse(req);
+      const scope = eq(skills.namespace, parsed.namespace);
+      const page = await olderThanCursor(skills, scope, parsed.after);
+      const rows = await db
+        .select(skillColumns)
+        .from(skills)
+        .innerJoin(skillVersions, currentSkillVersion)
+        .where(and(scope, page))
+        .orderBy(desc(skills.createdAt), desc(skills.id))
+        .limit(parsed.limit);
+      return rows.map(toSkill);
     },
 
     async createSession(req) {
