@@ -1,18 +1,23 @@
 // Request helpers — the app is exercised network-free via buildApp(deps)
 // + app.request(), exactly as app.ts advertises.
-import type { SecretProvider, Store } from "@funky/agent";
+import type { SecretProvider, SkillArchives, Store } from "@funky/agent";
 import { buildApp } from "../src/app";
 
 export type App = ReturnType<typeof buildApp>;
 
 /** An app whose store is never reached — for envelope/auth/health and
- *  secrets tests. No secret store unless one is given. */
+ *  secrets tests. No secret store or skill storage unless one is given. */
 export function makeApp(
-  opts: { authToken?: string | null; secrets?: SecretProvider | null } = {},
+  opts: {
+    authToken?: string | null;
+    secrets?: SecretProvider | null;
+    skillArchives?: SkillArchives | null;
+  } = {},
 ): App {
   return buildApp({
     store: {} as unknown as Store,
     secrets: opts.secrets ?? null,
+    skillArchives: opts.skillArchives ?? null,
     authToken: opts.authToken ?? null,
     ping: async () => ({}),
   });

@@ -20,7 +20,13 @@ beforeAll(async () => {
   client = new PGlite();
   await migrateStore(client);
   store = createPgStore(drizzle({ client }) as unknown as StoreDb);
-  app = buildApp({ store, secrets: null, authToken: null, ping: async () => ({}) });
+  app = buildApp({
+    store,
+    secrets: null,
+    skillArchives: null,
+    authToken: null,
+    ping: async () => ({}),
+  });
 });
 
 afterAll(async () => {

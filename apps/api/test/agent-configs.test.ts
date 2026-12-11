@@ -56,6 +56,7 @@ beforeAll(async () => {
   app = buildApp({
     store,
     secrets: null,
+    skillArchives: null,
     authToken: null,
     ping: async () => ({}),
   });

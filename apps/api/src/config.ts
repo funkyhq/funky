@@ -4,6 +4,7 @@
 // required by default; disabling it is an explicit, loudly-warned dev
 // override, never an omission. The secret store is optional, and whole
 // or absent: an Infisical identity is all of its variables or none.
+// Skill storage is optional too: one directory, or none.
 import { z } from "zod";
 
 /** Blank reads as unset: compose forwards an unset variable as "". */
@@ -34,6 +35,10 @@ const EnvSchema = z
     INFISICAL_CLIENT_SECRET: unsetIfBlank(z.string()),
     INFISICAL_PROJECT_ID: unsetIfBlank(z.string()),
     INFISICAL_ENVIRONMENT: unsetIfBlank(z.string()),
+    /** The directory /v1/skills keeps uploaded skill archives in. It
+     *  must already exist: a mount that isn't there should fail an
+     *  upload, not be quietly replaced by a local directory. */
+    FUNKY_SKILLS_DIR: unsetIfBlank(z.string()),
   })
   .refine((e) => e.FUNKY_AUTH === "disabled" || e.FUNKY_AUTH_TOKEN !== undefined, {
     message:
@@ -70,6 +75,8 @@ export type Config = {
   authToken: string | null;
   /** null = no secret store configured; /v1/secrets says so */
   infisical: InfisicalConfig | null;
+  /** null = no skill storage configured; /v1/skills says so */
+  skillsDir: string | null;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -99,5 +106,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             projectId: e.INFISICAL_PROJECT_ID!,
             environment: e.INFISICAL_ENVIRONMENT!,
           },
+    skillsDir: e.FUNKY_SKILLS_DIR ?? null,
   };
 }

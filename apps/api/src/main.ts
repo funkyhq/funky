@@ -7,7 +7,12 @@
 import { serve } from "@hono/node-server";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { createInfisicalSecretProvider, createPgStore, type StoreDb } from "@funky/adapters";
+import {
+  createDirectorySkillArchives,
+  createInfisicalSecretProvider,
+  createPgStore,
+  type StoreDb,
+} from "@funky/adapters";
 import { buildApp } from "./app";
 import { loadConfig } from "./config";
 
@@ -17,10 +22,14 @@ const pool = new Pool({ connectionString: cfg.databaseUrl, max: cfg.dbPoolMax })
 const store = createPgStore(drizzle({ client: pool }) as unknown as StoreDb);
 // Secret values go to Infisical, never to Postgres.
 const secrets = cfg.infisical ? createInfisicalSecretProvider(cfg.infisical) : null;
+// Skill archives go to a directory, never to Postgres: the rows there
+// name them by digest.
+const skillArchives = cfg.skillsDir ? createDirectorySkillArchives({ dir: cfg.skillsDir }) : null;
 
 const app = buildApp({
   store,
   secrets,
+  skillArchives,
   authToken: cfg.authToken,
   ping: () => pool.query("SELECT 1"),
 });
@@ -28,6 +37,7 @@ const app = buildApp({
 serve({ fetch: app.fetch, port: cfg.port }, (info) => {
   console.log(
     `api: listening on :${info.port} (auth ${cfg.authToken ? "enabled" : "DISABLED"}, ` +
-      `secret store ${secrets ? "Infisical" : "off"})`,
+      `secret store ${secrets ? "Infisical" : "off"}, ` +
+      `skill storage ${cfg.skillsDir ?? "off"})`,
   );
 });
