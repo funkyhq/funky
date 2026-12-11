@@ -74,6 +74,7 @@ import {
   type LeaseToken,
   type Store,
 } from "../ports/store";
+import { readSkillCatalog, withSkillCatalog } from "./skill-catalog";
 
 /** What one step needs. Executables are not here: runStep receives the
  *  bound map as an argument, because binding is the loop's job. */
@@ -496,6 +497,9 @@ export async function runStep(
         version: session.agentConfigVersion,
       });
       if (!config) throw new Error(`driver: session ${item.sessionId} has no agent config`);
+      // What the session's skills are called and are for, to add to the
+      // system prompt below (driver/skill-catalog.ts). No skills, no read.
+      const skills = await readSkillCatalog(store, session);
       // Drain-at-inference-prep is what makes these inputs steering: they
       // shape this context, ride in this commit before the step's output,
       // and are consumed by it.
@@ -523,7 +527,7 @@ export async function runStep(
                 model: config.inference.model,
                 maxTokens: config.inference.maxTokens,
                 temperature: config.inference.temperature,
-                system: config.systemPrompt,
+                system: withSkillCatalog(config.systemPrompt, skills),
                 context: buildContext(entries, steering),
                 tools: deps.toolSpecs,
               },

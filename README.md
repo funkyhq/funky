@@ -97,7 +97,7 @@ everything after it, in order:
 There is no push: Funky runs deferrable work, so you poll as often as you care to, or check
 back hours later. The cursor is just the last `seq` you hold, so a client that stops and
 comes back misses nothing. Ctrl-C the loop when done; `docker compose down` stops the stack
-(`-v` also wipes the database).
+(`-v` also wipes the database and the uploaded skills).
 
 Scale workers with `docker compose up -d --scale worker=3` — claiming is the only
 scheduler; nothing else changes. A worker runs one step at a time by default;
@@ -323,6 +323,61 @@ HTTPS requests to `api.stripe.com`. Inside, `STRIPE_API_KEY` holds a placeholder
   and tools that keep their key in a file need it registered by a
   [setup command](#setup-commands).
 - A host on `domains` that echoes request headers hands the key back to the agent.
+
+### Skills
+
+A skill is a folder the agent can load when a task calls for it: a `SKILL.md` that says what
+the skill is for and how to use it, plus the scripts and reference files it points at (the
+[Agent Skills](https://agentskills.io) format). You upload a skill once and agent configs
+refer to it by id.
+
+```
+skills/linear-report/
+├── SKILL.md
+└── scripts/report.sh
+```
+
+`SKILL.md` starts with the skill's name and description:
+
+```markdown
+---
+name: linear-report
+description: Report progress to Linear. Use when a task came from a Linear issue.
+---
+
+Run `scripts/report.sh <issue id>` when a step is done.
+```
+
+Upload the folder's contents as a gzipped tar. The answer carries the skill's `id`:
+
+```bash
+SKILL=$(tar -czf - -C skills/linear-report . |
+  curl -s localhost:3000/v1/skills -H "$H" --data-binary @- | jq -r .id)
+```
+
+Then list it on an agent config, on create or update:
+
+```json
+"skills": [{ "skillId": "<the id>" }]
+```
+
+- **Versions.** `POST /v1/skills/$SKILL` with a new archive adds a version. A session takes
+  the latest version when it is created and keeps it, so an upload reaches new sessions only.
+  `{ "skillId": "…", "version": 2 }` pins one version for every new session.
+- **What the agent sees.** Each skill's name and description go into the system prompt. The
+  files are unpacked into `skills/<name>/` in the sandbox's home directory, and the agent
+  reads `SKILL.md` when a task matches the description.
+- **Names.** The name comes from `SKILL.md`: lowercase letters, digits and hyphens. It can't
+  change after the first upload, and one agent config can't list two skills with the same
+  name.
+- **Limits.** An archive unpacks to at most 30 MiB and holds only plain files and folders.
+  There is no delete yet.
+- **On macOS**, run `tar` with `COPYFILE_DISABLE=1`, or it adds `._*` metadata files.
+
+The archives are files, not Postgres rows. Compose keeps them in the `skills` volume, shared
+by the api and the worker. Outside compose, point `FUNKY_SKILLS_DIR` at one existing
+directory that both can reach; without it `/v1/skills` answers 404 "no skill storage
+configured".
 
 ## Why Funky?
 

@@ -7,6 +7,8 @@ export type { UsageDelivery, UsageDeliveryOptions } from "./driver/deliver-usage
 export { resolveCredentials } from "./driver/resolve-credentials";
 export { installSkills, resolveSkills, SKILLS_DIR } from "./driver/sandbox-skills";
 export type { SandboxSkill } from "./driver/sandbox-skills";
+export { readSkillCatalog, withSkillCatalog } from "./driver/skill-catalog";
+export type { CatalogSkill } from "./driver/skill-catalog";
 export { buildContext } from "./engine/build-context";
 export { inference } from "./engine/inference";
 export type { InferenceDeps, InferenceRequest } from "./engine/inference";

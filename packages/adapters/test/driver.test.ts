@@ -36,6 +36,7 @@ import {
   type StreamRequest,
   type Tool,
   toToolSpec,
+  withSkillCatalog,
 } from "@funky/agent";
 import { createPgStore, type StoreDb } from "../src";
 import { migrateStore } from "./migrate-store";
@@ -232,6 +233,65 @@ describe("driver steps over the pg store", () => {
       "assistant",
       "toolResult",
     ]);
+  });
+
+  it("tells the agent its skills on every inference step, as the session holds them", async () => {
+    const report = await store.createSkill({
+      namespace: DEFAULT_NAMESPACE,
+      name: "linear-report",
+      description: "Report progress to Linear.",
+      archive: "1".repeat(64),
+    });
+    const review = await store.createSkill({
+      namespace: DEFAULT_NAMESPACE,
+      name: "code-review",
+      description: "Review a diff.",
+      archive: "2".repeat(64),
+    });
+    const agentConfigRef = await store.createAgentConfig({
+      namespace: DEFAULT_NAMESPACE,
+      inference: inferenceConfig,
+      systemPrompt: "be brief",
+      network: { type: "unrestricted" },
+      packages: {},
+      credentials: [],
+      setupCommands: [],
+      resources: {},
+      skills: [{ skillId: review.skillId }, { skillId: report.skillId }],
+    });
+    const sessionRef = await store.createSession(agentConfigRef);
+    // An upload after the session was created: not this session's.
+    await store.updateSkill(report, {
+      description: "Report progress and blockers to Linear.",
+      archive: "3".repeat(64),
+    });
+
+    const provider = scriptedProvider([callEcho("hi"), sayText("done!")]);
+    const deps: StepDeps = {
+      store,
+      providers: serving(provider),
+      toolSpecs: [...echoOnly.values()].map(toToolSpec),
+    };
+    await store.intake(sessionRef, user("go"));
+    await runStep(deps, await claim(sessionRef), 60_000);
+    await runStep(deps, await claim(sessionRef), 60_000, echoOnly);
+    await runStep(deps, await claim(sessionRef), 60_000);
+
+    // The config's prompt, then the catalog: in the config's order, each
+    // skill at the version the session holds.
+    const system = withSkillCatalog("be brief", [
+      { name: "code-review", description: "Review a diff." },
+      { name: "linear-report", description: "Report progress to Linear." },
+    ]);
+    expect(system).toContain("<location>skills/linear-report/SKILL.md</location>");
+    expect(provider.requests.map((request) => request.system)).toEqual([system, system]);
+
+    // A session created now is told about the new version.
+    const later = await store.createSession(agentConfigRef);
+    const next = scriptedProvider([sayText("ok")]);
+    await store.intake(later, user("go"));
+    await runStep({ ...deps, providers: serving(next) }, await claim(later), 60_000);
+    expect(next.requests[0]?.system).toContain("Report progress and blockers to Linear.");
   });
 
   it("drains an input queued before the step as steering, not a follow-up", async () => {
