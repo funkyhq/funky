@@ -10,6 +10,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPgStore, type StoreDb } from "@funky/adapters";
+import type { Store } from "@funky/agent";
 import { migrateStore } from "../../../packages/adapters/test/migrate-store";
 import { buildApp } from "../src/app";
 import { get, post } from "./helpers";
@@ -47,12 +48,24 @@ const GITHUB = {
 const recipeFor = (namespace: string) => ({ ...RECIPE, namespace });
 
 let client: PGlite;
+let store: Store;
 let app: ReturnType<typeof buildApp>;
+
+/** A skill in the store, as an upload would leave it: its id. */
+async function skillNamed(name: string, namespace = "default"): Promise<string> {
+  const { skillId } = await store.createSkill({
+    namespace,
+    name,
+    description: `What ${name} does.`,
+    archive: "0".repeat(64),
+  });
+  return skillId;
+}
 
 beforeAll(async () => {
   client = new PGlite();
   await migrateStore(client);
-  const store = createPgStore(drizzle({ client }) as unknown as StoreDb);
+  store = createPgStore(drizzle({ client }) as unknown as StoreDb);
   app = buildApp({
     store,
     secrets: null,
@@ -80,6 +93,8 @@ describe("POST /v1/agent-configs", () => {
     expect(body.updatedAt).toBe(body.createdAt);
     expect(body.network).toEqual(RECIPE.network);
     expect(body.packages).toEqual(RECIPE.packages);
+    // A create that names no skills has none.
+    expect(body.skills).toEqual([]);
 
     // Reads default ?namespace= to "default" — the self-deploy shape.
     const fetched = await get(app, `/v1/agent-configs/${body.id}`);
@@ -190,6 +205,108 @@ describe("POST /v1/agent-configs", () => {
       type: "invalid_request_error",
       message: "credentials.1.env: STRIPE_API_KEY is already set by credentials.0",
     });
+  });
+});
+
+describe("an agent config's skills", () => {
+  it("stores the skills a create names, with a version or without", async () => {
+    const skills = [
+      { skillId: await skillNamed("linear-report"), version: 1 },
+      { skillId: await skillNamed("code-review") },
+    ];
+    const res = await post(app, "/v1/agent-configs", { ...RECIPE, skills });
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(body.skills).toEqual(skills);
+    expect(await (await get(app, `/v1/agent-configs/${body.id}`)).json()).toEqual(body);
+  });
+
+  it("replaces skills on update, carries them forward when an update omits them, and [] clears them", async () => {
+    const report = await skillNamed("linear-report");
+    const review = await skillNamed("code-review");
+    const created = await (
+      await post(app, "/v1/agent-configs", { ...RECIPE, skills: [{ skillId: report }] })
+    ).json();
+
+    const replaced = await post(app, `/v1/agent-configs/${created.id}`, {
+      skills: [{ skillId: review }],
+    });
+    expect(replaced.status).toBe(200);
+    expect(await replaced.json()).toMatchObject({ skills: [{ skillId: review }], version: 2 });
+
+    const carried = await post(app, `/v1/agent-configs/${created.id}`, { systemPrompt: "next" });
+    expect(await carried.json()).toMatchObject({ skills: [{ skillId: review }], version: 3 });
+
+    const cleared = await post(app, `/v1/agent-configs/${created.id}`, { skills: [] });
+    expect(await cleared.json()).toMatchObject({ skills: [], version: 4 });
+
+    // The first version still has the skill it was created with.
+    const first = await (await get(app, `/v1/agent-configs/${created.id}?version=1`)).json();
+    expect(first.skills).toEqual([{ skillId: report }]);
+  });
+
+  it("400s a skill the namespace doesn't have and a version the skill doesn't have, naming it", async () => {
+    const skill = await skillNamed("linear-report");
+    const foreign = await skillNamed("linear-report", "tenant-b");
+    const created = await (await post(app, "/v1/agent-configs", RECIPE)).json();
+    for (const [skills, message] of [
+      [[{ skillId: "nope" }], "unknown skill: nope"],
+      [[{ skillId: foreign }], `unknown skill: ${foreign}`],
+      [[{ skillId: skill, version: 2 }], `unknown skill: ${skill} at version 2`],
+    ] as const) {
+      for (const res of [
+        await post(app, "/v1/agent-configs", { ...RECIPE, skills }),
+        await post(app, `/v1/agent-configs/${created.id}`, { skills }),
+      ]) {
+        expect(res.status).toBe(400);
+        expect((await res.json()).error).toEqual({ type: "invalid_request_error", message });
+      }
+    }
+    expect((await (await get(app, `/v1/agent-configs/${created.id}`)).json()).version).toBe(1);
+  });
+
+  it("400s two skills that share a name, naming both", async () => {
+    const first = await skillNamed("same-name");
+    const second = await skillNamed("same-name");
+    const skills = [{ skillId: first }, { skillId: second }];
+    const created = await (await post(app, "/v1/agent-configs", RECIPE)).json();
+    for (const res of [
+      await post(app, "/v1/agent-configs", { ...RECIPE, skills }),
+      await post(app, `/v1/agent-configs/${created.id}`, { skills }),
+    ]) {
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toEqual({
+        type: "invalid_request_error",
+        message:
+          `skills ${first} and ${second} are both named same-name: ` +
+          "an agent config's skills need different names",
+      });
+    }
+  });
+
+  it("400s malformed skills, naming the entry", async () => {
+    const skill = await skillNamed("linear-report");
+    for (const [skills, message] of [
+      [[skill], /skills\.0/],
+      [[{ skillId: skill, version: "latest" }], /skills\.0\.version/],
+      [[{ skillId: skill, verison: 1 }], /skills\.0/],
+      [
+        [{ skillId: skill }, { skillId: skill, version: 1 }],
+        /skills\.1\.skillId: .* already listed/,
+      ],
+    ] as const) {
+      const res = await post(app, "/v1/agent-configs", { ...RECIPE, skills });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error.message).toMatch(message);
+    }
+  });
+
+  it("answers for the config before the skills: 404 for an unknown one, 409 for an archived one", async () => {
+    const skills = [{ skillId: "nope" }];
+    expect((await post(app, "/v1/agent-configs/nope", { skills })).status).toBe(404);
+    const created = await (await post(app, "/v1/agent-configs", RECIPE)).json();
+    await post(app, `/v1/agent-configs/${created.id}/archive`);
+    expect((await post(app, `/v1/agent-configs/${created.id}`, { skills })).status).toBe(409);
   });
 });
 

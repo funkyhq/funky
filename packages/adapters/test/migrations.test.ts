@@ -32,6 +32,8 @@ const SHIPPED: Record<string, string> = {
   "20261207181500_add_usage_event_api_key_secret":
     "4ddd8854bb0d8f816e9a839d6c936ff00b9cfaf792878588c40302c0208a964c",
   "20261211000059_add_skills": "18ed05e5c40d6ade2ec7871c2e64e3127ac6f1b2ddfa95d8b5e0d9a88deeaaf0",
+  "20261211005948_add_agent_config_skills":
+    "b736bd0041b7ecdf924a4d74eb94372e8d6d7d8180bdc7a0ead4b35d4904cd89",
 };
 
 const hashes = new Map(migrations.map((m) => [m.name, m.hash]));
@@ -137,6 +139,44 @@ describe("20261105195729_add_agent_config_resources", () => {
           VALUES ('default', 'a1', 2, '{}', 's', '{}', '{}', '[]', '[]', now());
       `),
     ).rejects.toThrow(/resources/);
+  });
+});
+
+describe("20261211005948_add_agent_config_skills", () => {
+  // As above: one database, booted once, at the migration before this one
+  // and holding one agent config version saved there.
+  let db: PGlite;
+  beforeAll(async () => {
+    db = new PGlite();
+    const at = migrations.findIndex((m) => m.name === "20261211005948_add_agent_config_skills");
+    for (const migration of migrations.slice(0, at)) {
+      for (const chunk of migration.sql) await db.exec(chunk);
+    }
+    await db.exec(`
+      INSERT INTO agent_configs VALUES ('default', 'a1', 1, now(), NULL);
+      INSERT INTO agent_config_versions
+        (namespace, agent_config_id, version, inference, system_prompt, network, packages, credentials, setup_commands, resources, updated_at)
+        VALUES ('default', 'a1', 1, '{}', 's', '{}', '{}', '[]', '[]', '{}', now());
+    `);
+    for (const chunk of migrations[at]!.sql) await db.exec(chunk);
+  }, 60_000);
+  afterAll(async () => {
+    await db?.close();
+  });
+
+  it("gives versions saved before it no skills", async () => {
+    const { rows } = await db.query("SELECT skills FROM agent_config_versions");
+    expect(rows).toEqual([{ skills: [] }]);
+  });
+
+  it("leaves no default behind: a write without skills is refused", async () => {
+    await expect(
+      db.exec(`
+        INSERT INTO agent_config_versions
+          (namespace, agent_config_id, version, inference, system_prompt, network, packages, credentials, setup_commands, resources, updated_at)
+          VALUES ('default', 'a1', 2, '{}', 's', '{}', '{}', '[]', '[]', '{}', now());
+      `),
+    ).rejects.toThrow(/skills/);
   });
 });
 

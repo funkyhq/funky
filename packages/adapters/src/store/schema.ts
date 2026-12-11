@@ -30,6 +30,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import type {
+  AgentSkills,
   Credentials,
   InferenceConfig,
   JsonValue,
@@ -83,6 +84,10 @@ export const agentConfigVersions = pgTable(
     credentials: jsonb("credentials").$type<Credentials>().notNull(),
     setupCommands: jsonb("setup_commands").$type<SetupCommands>().notNull(),
     resources: jsonb("resources").$type<Resources>().notNull(),
+    // The skills this version uses (core AgentSkills): [] for none. Not
+    // foreign keys: the store checks each one when the version is
+    // written, and a skill is never deleted.
+    skills: jsonb("skills").$type<AgentSkills>().notNull(),
     metadata: jsonb("metadata").$type<WrappedJson>(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
   },

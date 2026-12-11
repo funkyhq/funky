@@ -38,6 +38,7 @@ export type { SecretInfo, SecretProvider, SecretRef } from "./ports/secret-provi
 export type { SkillArchiveRef, SkillArchives } from "./ports/skill-archives";
 export {
   ArchivedError,
+  DuplicateSkillNameError,
   FencedError,
   SessionNotIdleError,
   USAGE_HANDOFF_MS,

@@ -52,6 +52,7 @@ describe("configs", () => {
       ],
       setupCommands: ["monid keys add --key monid_funky_injected --label funky"],
       resources: { cpuCount: 4, memoryMB: 4096 },
+      skills: [{ skillId: "sk1" }, { skillId: "sk2", version: 2 }],
       namespace: "tenant-a",
       metadata: { team: "growth" },
       version: 3,
@@ -121,6 +122,7 @@ describe("configs", () => {
       credentials: [],
       setupCommands: [],
       resources: {},
+      skills: [],
       namespace: "default",
       version: 1,
       createdAt: "2026-08-11T12:00:00Z",
@@ -180,10 +182,46 @@ describe("configs", () => {
     expect(AgentConfig.safeParse({ ...config, ...environment, setupCommands: [] }).success).toBe(
       false,
     );
-    expect(
-      AgentConfig.safeParse({ ...config, ...environment, setupCommands: [], resources: {} })
-        .success,
-    ).toBe(true);
+    const sandbox = { ...environment, setupCommands: [], resources: {} };
+    // A stored row always says which skills it has, [] for none.
+    expect(AgentConfig.safeParse({ ...config, ...sandbox }).success).toBe(false);
+    expect(AgentConfig.safeParse({ ...config, ...sandbox, skills: [] }).success).toBe(true);
+  });
+
+  it("takes skills on create and update, and lets a create leave them out", () => {
+    const create = {
+      namespace: "default",
+      inference: { provider: "fake", model: "scripted" },
+      systemPrompt: "s",
+      network: { type: "unrestricted" },
+      packages: {},
+      credentials: [],
+      setupCommands: [],
+      resources: {},
+    };
+    const skills = [{ skillId: "sk1" }, { skillId: "sk2", version: 2 }];
+    expect(CreateAgentConfigRequest.parse(create)).toEqual(create);
+    expect(CreateAgentConfigRequest.parse({ ...create, skills })).toEqual({ ...create, skills });
+    expect(UpdateAgentConfigRequest.parse({ skills })).toEqual({ skills });
+    expect(UpdateAgentConfigRequest.parse({ skills: [] })).toEqual({ skills: [] });
+    for (const bad of [
+      "sk1",
+      ["sk1"],
+      [{ skillId: "" }],
+      [{ version: 1 }],
+      [{ skillId: "sk1", version: 0 }],
+      [{ skillId: "sk1", version: "latest" }],
+      [{ skillId: "sk1", verison: 1 }],
+      [{ skillId: "sk1" }, { skillId: "sk1", version: 2 }],
+    ]) {
+      expect(
+        CreateAgentConfigRequest.safeParse({ ...create, skills: bad }).success,
+        JSON.stringify(bad),
+      ).toBe(false);
+      expect(UpdateAgentConfigRequest.safeParse({ skills: bad }).success, JSON.stringify(bad)).toBe(
+        false,
+      );
+    }
   });
 
   it("requires the environment on agent config create, accepts it on update, and validates it", () => {
@@ -249,6 +287,7 @@ describe("configs", () => {
       credentials: [],
       setupCommands: [],
       resources: {},
+      skills: [],
       namespace: "default",
       version: 2,
       createdAt: "2026-08-11T12:00:00Z",
@@ -268,6 +307,7 @@ describe("configs", () => {
       credentials: [],
       setupCommands: [],
       resources: {},
+      skills: [],
       namespace: "default",
       version: 1,
       createdAt: "2026-08-11T12:00:00Z",
