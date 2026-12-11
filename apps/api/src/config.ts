@@ -14,6 +14,11 @@ const unsetIfBlank = <T extends z.ZodType>(schema: T) =>
     schema.optional(),
   );
 
+/** What a bucket's name may be, loosely: enough to refuse a path or a
+ *  gs:// URL at boot instead of on the first upload. */
+const BUCKET_NAME = /^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/;
+const NOT_A_BUCKET_NAME = "must be a bucket's name, like my-skills (no gs://, no path)";
+
 /** The secret store's identity: set together, or not at all. */
 const INFISICAL_IDENTITY = [
   "INFISICAL_CLIENT_ID",
@@ -39,6 +44,9 @@ const EnvSchema = z
      *  must already exist: a mount that isn't there should fail an
      *  upload, not be quietly replaced by a local directory. */
     FUNKY_SKILLS_DIR: unsetIfBlank(z.string()),
+    /** Or the Google Cloud Storage bucket to keep them in (README
+     *  "Skills"). It must already exist too. */
+    FUNKY_SKILLS_BUCKET: unsetIfBlank(z.string().regex(BUCKET_NAME, NOT_A_BUCKET_NAME)),
   })
   .refine((e) => e.FUNKY_AUTH === "disabled" || e.FUNKY_AUTH_TOKEN !== undefined, {
     message:
@@ -57,6 +65,16 @@ const EnvSchema = z
         message: `required with the rest of the Infisical identity (${INFISICAL_IDENTITY.join(", ")})`,
       });
     }
+  })
+  // Two storages would leave each archive in one of them, by which
+  // process wrote it.
+  .superRefine((e, ctx) => {
+    if (e.FUNKY_SKILLS_DIR === undefined || e.FUNKY_SKILLS_BUCKET === undefined) return;
+    ctx.addIssue({
+      code: "custom",
+      path: ["FUNKY_SKILLS_BUCKET"],
+      message: "set this or FUNKY_SKILLS_DIR, not both",
+    });
   });
 
 /** An Infisical Cloud machine identity, signed in with Universal Auth. */
@@ -75,8 +93,10 @@ export type Config = {
   authToken: string | null;
   /** null = no secret store configured; /v1/secrets says so */
   infisical: InfisicalConfig | null;
-  /** null = no skill storage configured; /v1/skills says so */
+  /** Skill storage: a directory, or a bucket, never both. Both null =
+   *  none configured; /v1/skills says so. */
   skillsDir: string | null;
+  skillsBucket: string | null;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -107,5 +127,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             environment: e.INFISICAL_ENVIRONMENT!,
           },
     skillsDir: e.FUNKY_SKILLS_DIR ?? null,
+    skillsBucket: e.FUNKY_SKILLS_BUCKET ?? null,
   };
 }

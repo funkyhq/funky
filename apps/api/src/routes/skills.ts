@@ -51,7 +51,7 @@ const GetSkillQuery = NamespaceQuery.extend({
     .optional(),
 });
 
-const NOT_CONFIGURED = "no skill storage configured: set FUNKY_SKILLS_DIR";
+const NOT_CONFIGURED = "no skill storage configured: set FUNKY_SKILLS_DIR or FUNKY_SKILLS_BUCKET";
 
 // An upload is held in memory to be checked, so its size is bounded
 // before it is read. A packed archive larger than the most a skill may

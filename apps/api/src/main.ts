@@ -9,6 +9,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import {
   createDirectorySkillArchives,
+  createGcsSkillArchives,
   createInfisicalSecretProvider,
   createPgStore,
   type StoreDb,
@@ -22,9 +23,14 @@ const pool = new Pool({ connectionString: cfg.databaseUrl, max: cfg.dbPoolMax })
 const store = createPgStore(drizzle({ client: pool }) as unknown as StoreDb);
 // Secret values go to Infisical, never to Postgres.
 const secrets = cfg.infisical ? createInfisicalSecretProvider(cfg.infisical) : null;
-// Skill archives go to a directory, never to Postgres: the rows there
-// name them by digest.
-const skillArchives = cfg.skillsDir ? createDirectorySkillArchives({ dir: cfg.skillsDir }) : null;
+// Skill archives go to a bucket or a directory, never to Postgres: the
+// rows there name them by digest.
+const skillArchives = cfg.skillsBucket
+  ? createGcsSkillArchives({ bucket: cfg.skillsBucket })
+  : cfg.skillsDir
+    ? createDirectorySkillArchives({ dir: cfg.skillsDir })
+    : null;
+const skillStorage = cfg.skillsBucket ? `gs://${cfg.skillsBucket}` : (cfg.skillsDir ?? "off");
 
 const app = buildApp({
   store,
@@ -38,6 +44,6 @@ serve({ fetch: app.fetch, port: cfg.port }, (info) => {
   console.log(
     `api: listening on :${info.port} (auth ${cfg.authToken ? "enabled" : "DISABLED"}, ` +
       `secret store ${secrets ? "Infisical" : "off"}, ` +
-      `skill storage ${cfg.skillsDir ?? "off"})`,
+      `skill storage ${skillStorage})`,
   );
 });

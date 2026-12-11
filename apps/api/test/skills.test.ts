@@ -318,7 +318,9 @@ describe("with no skill storage configured", () => {
       expect(res.status).toBe(404);
       const body = await res.json();
       expect(body.error.type).toBe("not_found_error");
-      expect(body.error.message).toBe("no skill storage configured: set FUNKY_SKILLS_DIR");
+      expect(body.error.message).toBe(
+        "no skill storage configured: set FUNKY_SKILLS_DIR or FUNKY_SKILLS_BUCKET",
+      );
     }
   });
 });

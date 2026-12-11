@@ -57,6 +57,19 @@ const EnvSchema = z.object({
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.string().optional(),
   ),
+  // Or the bucket they are kept in: the api's own FUNKY_SKILLS_BUCKET.
+  // The pattern is loose: enough to refuse a path or a gs:// URL at boot
+  // instead of on the first session with skills.
+  FUNKY_SKILLS_BUCKET: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z
+      .string()
+      .regex(
+        /^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/,
+        "must be a bucket's name, like my-skills (no gs://, no path)",
+      )
+      .optional(),
+  ),
 });
 
 /** An Infisical Cloud machine identity, signed in with Universal Auth. */
@@ -104,8 +117,9 @@ export type Config = {
   usageWebhook: UsageWebhookConfig | null;
   /** Where a session's skills are read from when its sandbox is
    *  created. null = no skill storage: a session with skills fails its
-   *  runs, saying so. */
+   *  runs, saying so. A directory or a bucket, never both. */
   skillsDir: string | null;
+  skillsBucket: string | null;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -150,6 +164,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (webhookSecret !== undefined && webhookUrl === undefined) {
     issues.push("FUNKY_USAGE_WEBHOOK_URL: required with FUNKY_USAGE_WEBHOOK_SECRET");
   }
+  // Two storages: the api writes to one of them, and which is a guess.
+  if (parsed.success && parsed.data.FUNKY_SKILLS_DIR && parsed.data.FUNKY_SKILLS_BUCKET) {
+    issues.push("FUNKY_SKILLS_BUCKET: set this or FUNKY_SKILLS_DIR, not both");
+  }
   // A non-empty list already implies `!parsed.success` when the schema
   // failed; the check is repeated so `parsed` narrows to its data below.
   if (!parsed.success || issues.length > 0) {
@@ -178,6 +196,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         ? { url: webhookUrl, secret: webhookSecret }
         : null,
     skillsDir: e.FUNKY_SKILLS_DIR ?? null,
+    skillsBucket: e.FUNKY_SKILLS_BUCKET ?? null,
   };
 }
 

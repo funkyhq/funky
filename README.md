@@ -375,9 +375,16 @@ Then list it on an agent config, on create or update:
 - **On macOS**, run `tar` with `COPYFILE_DISABLE=1`, or it adds `._*` metadata files.
 
 The archives are files, not Postgres rows. Compose keeps them in the `skills` volume, shared
-by the api and the worker. Outside compose, point `FUNKY_SKILLS_DIR` at one existing
-directory that both can reach; without it `/v1/skills` answers 404 "no skill storage
-configured".
+by the api and the worker. Outside compose, give both the same storage, one of:
+
+- `FUNKY_SKILLS_DIR`: one existing directory that both can reach.
+- `FUNKY_SKILLS_BUCKET`: the name of an existing Google Cloud Storage bucket. This works
+  where the api and the worker run on Google Cloud (Cloud Run, GCE, GKE): each calls the
+  bucket as the service account it runs as. The api's needs `roles/storage.objectCreator` on
+  the bucket, the worker's `roles/storage.objectViewer`.
+
+Setting both stops the api and the worker at boot. With neither, `/v1/skills` answers 404
+"no skill storage configured".
 
 ## Why Funky?
 

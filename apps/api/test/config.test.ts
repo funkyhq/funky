@@ -38,6 +38,7 @@ describe("loadConfig — valid input", () => {
       authToken: BASE.FUNKY_AUTH_TOKEN,
       infisical: null,
       skillsDir: null,
+      skillsBucket: null,
     });
   });
 
@@ -46,6 +47,18 @@ describe("loadConfig — valid input", () => {
       "/var/lib/funky/skills",
     );
     expect(loadConfig({ ...BASE, FUNKY_SKILLS_DIR: "" }).skillsDir).toBeNull();
+  });
+
+  it("reads FUNKY_SKILLS_BUCKET as the skill storage, and a blank one as unset", () => {
+    const cfg = loadConfig({ ...BASE, FUNKY_SKILLS_BUCKET: "my-skills" });
+    expect(cfg.skillsBucket).toBe("my-skills");
+    expect(cfg.skillsDir).toBeNull();
+    expect(loadConfig({ ...BASE, FUNKY_SKILLS_BUCKET: " " }).skillsBucket).toBeNull();
+    // A blank one next to a directory is the directory: compose forwards
+    // an unset variable as "".
+    expect(
+      loadConfig({ ...BASE, FUNKY_SKILLS_DIR: "/skills", FUNKY_SKILLS_BUCKET: "" }),
+    ).toMatchObject({ skillsDir: "/skills", skillsBucket: null });
   });
 
   it("reads an Infisical identity as the secret store", () => {
@@ -69,6 +82,23 @@ describe("loadConfig — valid input", () => {
 });
 
 describe("loadConfig — invalid input", () => {
+  it("exits on both a skills directory and a skills bucket", () => {
+    expect(() =>
+      loadConfig({ ...BASE, FUNKY_SKILLS_DIR: "/skills", FUNKY_SKILLS_BUCKET: "my-skills" }),
+    ).toThrow("process.exit(1)");
+    const printed = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(printed).toContain("FUNKY_SKILLS_BUCKET: set this or FUNKY_SKILLS_DIR, not both");
+  });
+
+  it.each(["gs://my-skills", "my-skills/archives", "My-Skills", "ab", "-my-skills"])(
+    "exits on a skills bucket that is not a bucket's name: %s",
+    (value) => {
+      expect(() => loadConfig({ ...BASE, FUNKY_SKILLS_BUCKET: value })).toThrow("process.exit(1)");
+      const printed = vi.mocked(console.error).mock.calls.flat().join("\n");
+      expect(printed).toContain("FUNKY_SKILLS_BUCKET: must be a bucket's name");
+    },
+  );
+
   it("exits when DATABASE_URL is missing", () => {
     expect(() => loadConfig({ FUNKY_AUTH_TOKEN: BASE.FUNKY_AUTH_TOKEN })).toThrow(
       "process.exit(1)",
