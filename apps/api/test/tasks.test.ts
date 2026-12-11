@@ -56,6 +56,23 @@ async function seedTask(namespace = "default", content: unknown = "do the thing"
 }
 
 describe("POST /v1/tasks", () => {
+  it("gives the task's session the agent config's skills, at their latest versions", async () => {
+    const skill = await store.createSkill({
+      namespace: "default",
+      name: "linear-report",
+      description: "Report progress to Linear.",
+      archive: "0".repeat(64),
+    });
+    await store.updateSkill(skill, { description: "Second.", archive: "1".repeat(64) });
+    const agentConfigId = await seedConfig();
+    await post(app, `/v1/agent-configs/${agentConfigId}`, { skills: [{ skillId: skill.skillId }] });
+
+    const task = await (await post(app, "/v1/tasks", { agentConfigId, content: "report" })).json();
+    expect(task).not.toHaveProperty("skills");
+    const session = await (await get(app, `/v1/sessions/${task.sessionId}`)).json();
+    expect(session.skills).toEqual([{ skillId: skill.skillId, version: 2 }]);
+  });
+
   it("creates the task and starts its session's run, 201", async () => {
     const agentConfigId = await seedConfig();
     const res = await post(app, "/v1/tasks", {

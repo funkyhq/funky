@@ -1445,6 +1445,115 @@ export function describeStoreConformance(
       });
     });
 
+    describe("a session's skills", () => {
+      const skillsOf = async (ref: SessionRef) => (await store.getSession(ref))?.skills;
+
+      it("has none when its agent config names none", async () => {
+        const session = await newSession();
+        expect(await skillsOf(session)).toEqual([]);
+        const [listed] = await store.listSessions({ namespace: DEFAULT_NAMESPACE, limit: 1 });
+        expect(listed?.skills).toEqual([]);
+      });
+
+      it("settles each skill to one version: the one named, or the latest", async () => {
+        const report = await newSkill({ name: "linear-report" });
+        const review = await newSkill({ name: "code-review" });
+        for (const skill of [report, review]) {
+          await store.updateSkill(skill, { description: "Second.", archive: archiveOf("v2") });
+          await store.updateSkill(skill, { description: "Third.", archive: archiveOf("v3") });
+        }
+        const agent = await newAgent({
+          skills: [{ skillId: review.skillId, version: 2 }, { skillId: report.skillId }],
+        });
+
+        const session = await newSessionOn(agent);
+        // In the config's order: the named version kept, the other at
+        // its skill's latest.
+        expect(await skillsOf(session)).toEqual([
+          { skillId: review.skillId, version: 2 },
+          { skillId: report.skillId, version: 3 },
+        ]);
+        // The config still follows the skill: nothing was written back.
+        expect((await store.getAgentConfig(agent))?.skills).toEqual([
+          { skillId: review.skillId, version: 2 },
+          { skillId: report.skillId },
+        ]);
+      });
+
+      it("keeps the versions it started with: a new upload reaches only later sessions", async () => {
+        const skill = await newSkill();
+        const pinned = await newSkill({ name: "code-review" });
+        const agent = await newAgent({
+          skills: [{ skillId: skill.skillId }, { skillId: pinned.skillId, version: 1 }],
+        });
+
+        const before = await newSessionOn(agent);
+        for (const each of [skill, pinned]) {
+          await store.updateSkill(each, { description: "Second.", archive: archiveOf("v2") });
+        }
+        const after = await newSessionOn(agent);
+
+        expect(await skillsOf(before)).toEqual([
+          { skillId: skill.skillId, version: 1 },
+          { skillId: pinned.skillId, version: 1 },
+        ]);
+        // No agent config update in between: the config has one version.
+        expect(await skillsOf(after)).toEqual([
+          { skillId: skill.skillId, version: 2 },
+          { skillId: pinned.skillId, version: 1 },
+        ]);
+        expect((await store.getAgentConfig(agent))?.version).toBe(1);
+
+        // What the first session holds is still readable, as it was.
+        expect(await store.getSkill({ ...skill, version: 1 })).toMatchObject({
+          version: 1,
+          archive: archiveOf("linear-report v1"),
+        });
+      });
+
+      it("takes the skills of the agent config version it pins", async () => {
+        const report = await newSkill({ name: "linear-report" });
+        const review = await newSkill({ name: "code-review" });
+        const agent = await newAgent({ skills: [{ skillId: report.skillId }] });
+        await store.updateAgentConfig(agent, { skills: [{ skillId: review.skillId }] });
+        await store.updateAgentConfig(agent, { skills: [] });
+
+        const at = (agentConfigVersion?: number) =>
+          store.createSession({ ...agent, agentConfigVersion }).then(skillsOf);
+        expect(await at(1)).toEqual([{ skillId: report.skillId, version: 1 }]);
+        expect(await at(2)).toEqual([{ skillId: review.skillId, version: 1 }]);
+        expect(await at(3)).toEqual([]);
+        expect(await at()).toEqual([]);
+      });
+
+      it("keeps its skills when its agent config changes or is archived", async () => {
+        const skill = await newSkill();
+        const agent = await newAgent({ skills: [{ skillId: skill.skillId }] });
+        const session = await newSessionOn(agent);
+
+        await store.updateAgentConfig(agent, { skills: [] });
+        await store.archiveAgentConfig(agent);
+        expect(await skillsOf(session)).toEqual([{ skillId: skill.skillId, version: 1 }]);
+      });
+
+      it("gives a task's session its skills the same way", async () => {
+        const skill = await newSkill();
+        await store.updateSkill(skill, { description: "Second.", archive: archiveOf("v2") });
+        const agent = await newAgent({ skills: [{ skillId: skill.skillId }] });
+
+        const taskRef = await store.createTask({
+          ...agent,
+          content: [{ type: "text", text: "go" }],
+        });
+        const task = await store.getTask(taskRef);
+        expect(
+          await skillsOf({ namespace: DEFAULT_NAMESPACE, sessionId: task!.sessionId }),
+        ).toEqual([{ skillId: skill.skillId, version: 2 }]);
+        // The session holds them; the task row does not repeat them.
+        expect("skills" in task!).toBe(false);
+      });
+    });
+
     describe("tasks", () => {
       /** A task on a fresh config in `namespace`, asking for `text`. */
       async function newTask(text = "do the thing", namespace = DEFAULT_NAMESPACE) {

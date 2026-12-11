@@ -52,6 +52,7 @@ function fakeStore(opts?: { sandboxId?: string; winner?: string; bindError?: Err
     sessionId: "s1",
     agentConfigId: "a1",
     agentConfigVersion: 1,
+    skills: [],
     namespace: "default",
     createdAt: "2026-08-18T00:00:00.000Z",
     ...(opts?.sandboxId ? { sandboxId: opts.sandboxId } : {}),

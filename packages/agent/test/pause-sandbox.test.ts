@@ -14,6 +14,7 @@ function fakeStore(sandboxId?: string) {
     sessionId: "s1",
     agentConfigId: "a1",
     agentConfigVersion: 1,
+    skills: [],
     namespace: "default",
     createdAt: "2026-11-04T00:00:00.000Z",
     ...(sandboxId ? { sandboxId } : {}),

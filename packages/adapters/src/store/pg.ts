@@ -61,6 +61,7 @@ import {
   Session,
   SessionEntry,
   SessionRef,
+  type SessionSkills,
   Skill,
   SkillRef,
   SkillVersionRef,
@@ -208,6 +209,7 @@ const toSession = (row: typeof sessions.$inferSelect): Session =>
     sessionId: row.id,
     agentConfigId: row.agentConfigId,
     agentConfigVersion: row.agentConfigVersion,
+    skills: row.skills,
     namespace: row.namespace,
     ...(row.sandboxId ? { sandboxId: row.sandboxId } : {}),
     ...unwrapped(row.metadata),
@@ -466,7 +468,11 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
             eq(agentConfigVersions.version, req.agentConfigVersion),
           );
     const [agent] = await tx
-      .select({ version: agentConfigVersions.version, archivedAt: agentConfigs.archivedAt })
+      .select({
+        version: agentConfigVersions.version,
+        skills: agentConfigVersions.skills,
+        archivedAt: agentConfigs.archivedAt,
+      })
       .from(agentConfigs)
       .innerJoin(agentConfigVersions, requestedAgentVersion)
       .where(and(eq(agentConfigs.id, agentConfigId), eq(agentConfigs.namespace, namespace)))
@@ -480,11 +486,44 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
       id: sessionId,
       agentConfigId,
       agentConfigVersion: agent.version,
+      skills: await settleSkills(tx, namespace, agent.skills),
       namespace,
       metadata: wrap(req.metadata),
       createdAt: now(),
     });
     return { sessionId, agentConfigVersion: agent.version };
+  }
+
+  /**
+   * Settle a config version's skills for a new session: an entry that
+   * names a version keeps it, and one that doesn't takes the skill's
+   * latest as of now. The result is what the session stores, so a later
+   * upload never changes what the session has.
+   *
+   * No lock: an upload racing this read lands just before or just after
+   * it, and either answer is "the latest when the session was created".
+   * Every entry was checked when the config version was written
+   * (checkAgentSkills) and a skill is never deleted, so each is found.
+   */
+  async function settleSkills(
+    tx: Tx,
+    namespace: string,
+    refs: AgentSkills,
+  ): Promise<SessionSkills> {
+    const following = refs.filter((ref) => ref.version === undefined).map((ref) => ref.skillId);
+    const latest = new Map<string, number>();
+    if (following.length > 0) {
+      const rows = await tx
+        .select({ id: skills.id, currentVersion: skills.currentVersion })
+        .from(skills)
+        .where(and(eq(skills.namespace, namespace), inArray(skills.id, following)));
+      for (const row of rows) latest.set(row.id, row.currentVersion);
+    }
+    return refs.map(({ skillId, version }) => {
+      const settled = version ?? latest.get(skillId);
+      if (settled === undefined) throw new Error(`skill ${skillId} of an agent config is missing`);
+      return { skillId, version: settled };
+    });
   }
 
   /**

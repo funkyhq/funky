@@ -326,6 +326,7 @@ describe("sessions", () => {
       sessionId: "s1",
       agentConfigId: "ac1",
       agentConfigVersion: 2,
+      skills: [],
       createdAt: "2026-08-11T12:00:00Z",
     };
     expect(roundTrip(Session, session)).toEqual(session);
@@ -337,6 +338,7 @@ describe("sessions", () => {
       sessionId: "s1",
       agentConfigId: "ac1",
       agentConfigVersion: 2,
+      skills: [],
       createdAt: "2026-08-11T12:00:00Z",
       archivedAt: "2026-08-13T12:00:00Z",
     };
@@ -349,10 +351,37 @@ describe("sessions", () => {
       sessionId: "s1",
       agentConfigId: "ac1",
       agentConfigVersion: 1,
+      skills: [],
       createdAt: "2026-08-11T12:00:00Z",
     };
     expect(Session.safeParse({ ...session, archivedAt: null }).success).toBe(false);
     expect(Session.safeParse({ ...session, archivedAt: true }).success).toBe(false);
+  });
+
+  it("holds its skills, each at one version, and always says which", () => {
+    const session = {
+      namespace: "default",
+      sessionId: "s1",
+      agentConfigId: "ac1",
+      agentConfigVersion: 2,
+      skills: [
+        { skillId: "sk2", version: 3 },
+        { skillId: "sk1", version: 1 },
+      ],
+      createdAt: "2026-08-11T12:00:00Z",
+    };
+    expect(roundTrip(Session, session)).toEqual(session);
+    // A session never follows a skill: every entry has its number.
+    expect(Session.safeParse({ ...session, skills: [{ skillId: "sk1" }] }).success).toBe(false);
+    expect(
+      Session.safeParse({ ...session, skills: [{ skillId: "sk1", version: 0 }] }).success,
+    ).toBe(false);
+    const { skills: _dropped, ...without } = session;
+    expect(Session.safeParse(without).success).toBe(false);
+    // Not something a caller chooses: it comes from the agent config.
+    expect(
+      CreateSessionRequest.parse({ namespace: "default", agentConfigId: "ac1", skills: [] }),
+    ).toEqual({ namespace: "default", agentConfigId: "ac1" });
   });
 
   it("rejects a stored session missing namespace — the row is its own ref", () => {
@@ -360,6 +389,7 @@ describe("sessions", () => {
       sessionId: "s1",
       agentConfigId: "ac1",
       agentConfigVersion: 1,
+      skills: [],
       createdAt: "2026-08-11T12:00:00Z",
     });
     expect(result.success).toBe(false);

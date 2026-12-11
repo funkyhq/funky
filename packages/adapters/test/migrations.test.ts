@@ -34,6 +34,8 @@ const SHIPPED: Record<string, string> = {
   "20261211000059_add_skills": "18ed05e5c40d6ade2ec7871c2e64e3127ac6f1b2ddfa95d8b5e0d9a88deeaaf0",
   "20261211005948_add_agent_config_skills":
     "b736bd0041b7ecdf924a4d74eb94372e8d6d7d8180bdc7a0ead4b35d4904cd89",
+  "20261211011419_add_session_skills":
+    "9d87f4b5a2e50f48c0e81a33ef3ff59af352f58971e4e6c9f24a03dda61384f1",
 };
 
 const hashes = new Map(migrations.map((m) => [m.name, m.hash]));
@@ -175,6 +177,45 @@ describe("20261211005948_add_agent_config_skills", () => {
         INSERT INTO agent_config_versions
           (namespace, agent_config_id, version, inference, system_prompt, network, packages, credentials, setup_commands, resources, updated_at)
           VALUES ('default', 'a1', 2, '{}', 's', '{}', '{}', '[]', '[]', '{}', now());
+      `),
+    ).rejects.toThrow(/skills/);
+  });
+});
+
+describe("20261211011419_add_session_skills", () => {
+  // As above: one database, booted once, at the migration before this one
+  // and holding one session created there.
+  let db: PGlite;
+  beforeAll(async () => {
+    db = new PGlite();
+    const at = migrations.findIndex((m) => m.name === "20261211011419_add_session_skills");
+    for (const migration of migrations.slice(0, at)) {
+      for (const chunk of migration.sql) await db.exec(chunk);
+    }
+    await db.exec(`
+      INSERT INTO agent_configs VALUES ('default', 'a1', 1, now(), NULL);
+      INSERT INTO agent_config_versions
+        (namespace, agent_config_id, version, inference, system_prompt, network, packages, credentials, setup_commands, resources, skills, updated_at)
+        VALUES ('default', 'a1', 1, '{}', 's', '{}', '{}', '[]', '[]', '{}', '[]', now());
+      INSERT INTO sessions (namespace, id, agent_config_id, agent_config_version, created_at)
+        VALUES ('default', 's1', 'a1', 1, now());
+    `);
+    for (const chunk of migrations[at]!.sql) await db.exec(chunk);
+  }, 60_000);
+  afterAll(async () => {
+    await db?.close();
+  });
+
+  it("gives sessions created before it no skills", async () => {
+    const { rows } = await db.query("SELECT id, skills FROM sessions");
+    expect(rows).toEqual([{ id: "s1", skills: [] }]);
+  });
+
+  it("leaves no default behind: a write without skills is refused", async () => {
+    await expect(
+      db.exec(`
+        INSERT INTO sessions (namespace, id, agent_config_id, agent_config_version, created_at)
+          VALUES ('default', 's2', 'a1', 1, now());
       `),
     ).rejects.toThrow(/skills/);
   });

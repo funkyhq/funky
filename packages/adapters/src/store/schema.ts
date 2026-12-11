@@ -31,6 +31,7 @@ import {
 } from "drizzle-orm/pg-core";
 import type {
   AgentSkills,
+  SessionSkills,
   Credentials,
   InferenceConfig,
   JsonValue,
@@ -110,6 +111,9 @@ export const sessions = pgTable(
     // composite FK below makes every session's behavior and sandbox
     // snapshot durable.
     agentConfigVersion: integer("agent_config_version").notNull(),
+    // The pinned config version's skills, each settled to one version
+    // when the session was created (core SessionSkills): [] for none.
+    skills: jsonb("skills").$type<SessionSkills>().notNull(),
     // The session's one workspace; null until bindSandbox registers it.
     sandboxId: text("sandbox_id"),
     metadata: jsonb("metadata").$type<WrappedJson>(),

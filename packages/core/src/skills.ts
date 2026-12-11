@@ -134,6 +134,21 @@ export const AgentSkills = z.array(AgentSkill).superRefine((skills, ctx) => {
 });
 export type AgentSkills = z.infer<typeof AgentSkills>;
 
+// A skill as a session holds it: always one version. The session's
+// agent config names skills with a version or without (AgentSkill); when
+// the session is created each is settled to a number, the latest for an
+// entry without one, and the session keeps that number for good. A
+// version uploaded later reaches new sessions, never this one.
+export const SessionSkill = z.strictObject({
+  skillId: z.string().min(1),
+  version: SkillVersionNumber,
+});
+export type SessionSkill = z.infer<typeof SessionSkill>;
+
+/** A session's skills, in its agent config's order. */
+export const SessionSkills = z.array(SessionSkill);
+export type SessionSkills = z.infer<typeof SessionSkills>;
+
 /** Lists one namespace's skills with keyset pagination, newest first. */
 export const ListSkillsRequest = z.object({
   namespace: z.string().min(1),
