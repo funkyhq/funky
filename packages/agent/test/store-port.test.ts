@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ArchivedError, SessionNotIdleError, SkillNameTakenError } from "../src";
+import { ArchivedError, SessionNotIdleError } from "../src";
 
 describe("Store port errors", () => {
   it("identifies the namespace and kind of an archived agent config", () => {
@@ -27,18 +27,6 @@ describe("Store port errors", () => {
       namespace: "tenant-b",
       sessionId: "s2",
       message: "session tenant-b/s2 is not idle",
-    });
-  });
-
-  it("names the skill holding a taken skill name", () => {
-    expect(
-      new SkillNameTakenError({ namespace: "tenant-a", skillId: "sk1" }, "linear-report"),
-    ).toMatchObject({
-      name: "SkillNameTakenError",
-      namespace: "tenant-a",
-      skillName: "linear-report",
-      skillId: "sk1",
-      message: "skill name linear-report is taken in namespace tenant-a by skill sk1",
     });
   });
 });

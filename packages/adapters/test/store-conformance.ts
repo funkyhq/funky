@@ -28,7 +28,6 @@ import {
   type CommitStepRequest,
   FencedError,
   SessionNotIdleError,
-  SkillNameTakenError,
   type Store,
   USAGE_HANDOFF_MS,
   VersionConflictError,
@@ -828,43 +827,47 @@ export function describeStoreConformance(
         expect(await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 10 })).toEqual([]);
       });
 
-      it("refuses a name the namespace already has, naming the skill that holds it", async () => {
-        const holder = await newSkill();
-        const before = await store.getSkill(holder);
+      it("makes a second skill of a name the namespace already has — a name is not an identity", async () => {
+        const first = await newSkill();
+        const before = await store.getSkill(first);
+        clock.advance(1_000);
 
-        const taken = await newSkill({
+        const second = await newSkill({
           description: "Another skill by the same name.",
           archive: archiveOf("another"),
-        }).catch((error: unknown) => error);
-        expect(taken).toBeInstanceOf(SkillNameTakenError);
-        expect(taken).toMatchObject({
-          namespace: DEFAULT_NAMESPACE,
-          skillName: "linear-report",
-          skillId: holder.skillId,
         });
 
-        // The holder is untouched, and nothing else was created.
-        expect(await store.getSkill(holder)).toEqual(before);
-        expect(await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 10 })).toEqual([
-          before,
-        ]);
+        expect(second.skillId).not.toBe(first.skillId);
+        expect(await store.getSkill(second)).toMatchObject({
+          name: "linear-report",
+          description: "Another skill by the same name.",
+          archive: archiveOf("another"),
+          version: 1,
+        });
+        // The first is untouched: a create never adds a version to it.
+        expect(await store.getSkill(first)).toEqual(before);
+        const listed = await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 10 });
+        expect(listed.map((skill) => skill.skillId)).toEqual([second.skillId, first.skillId]);
       });
 
-      it("lets exactly one concurrent create of a name succeed", async () => {
-        const outcomes = await Promise.allSettled(
+      it("versions skills that share a name apart", async () => {
+        const first = await newSkill();
+        const second = await newSkill();
+
+        await store.updateSkill(first, { description: "second", archive: archiveOf("v2") });
+
+        expect((await store.getSkill(first))?.version).toBe(2);
+        expect((await store.getSkill(second))?.version).toBe(1);
+        expect(await store.getSkill({ ...second, version: 2 })).toBeUndefined();
+      });
+
+      it("makes a skill of every concurrent create of one name", async () => {
+        const refs = await Promise.all(
           Array.from({ length: 6 }, (_, i) => newSkill({ archive: archiveOf(`racer ${i}`) })),
         );
-        const created = outcomes.filter((o) => o.status === "fulfilled");
-        const refused = outcomes.filter((o) => o.status === "rejected");
-        expect(created).toHaveLength(1);
-        expect(refused).toHaveLength(5);
 
-        const [winner] = await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 10 });
-        expect(winner?.version).toBe(1);
-        for (const outcome of refused) {
-          expect(outcome.reason).toBeInstanceOf(SkillNameTakenError);
-          expect(outcome.reason).toMatchObject({ skillId: winner?.skillId });
-        }
+        expect(new Set(refs.map((ref) => ref.skillId)).size).toBe(6);
+        expect(await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 10 })).toHaveLength(6);
       });
 
       it("keeps one name in two namespaces as two skills", async () => {

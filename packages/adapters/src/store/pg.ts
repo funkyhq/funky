@@ -80,7 +80,6 @@ import {
   type CommitStepResult,
   FencedError,
   SessionNotIdleError,
-  SkillNameTakenError,
   type Store,
   USAGE_HANDOFF_MS,
   VersionConflictError,
@@ -718,31 +717,13 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
       const id = randomUUID();
       const timestamp = now();
       await db.transaction(async (tx) => {
-        // The name's unique index is the referee: a create that loses to
-        // a concurrent one of the same name waits here on the winner's
-        // row, then inserts nothing.
-        const [created] = await tx
-          .insert(skills)
-          .values({
-            id,
-            namespace: parsed.namespace,
-            name: parsed.name,
-            currentVersion: 1,
-            createdAt: timestamp,
-          })
-          .onConflictDoNothing({ target: [skills.namespace, skills.name] })
-          .returning({ id: skills.id });
-        if (created === undefined) {
-          const [holder] = await tx
-            .select({ id: skills.id })
-            .from(skills)
-            .where(and(eq(skills.namespace, parsed.namespace), eq(skills.name, parsed.name)));
-          if (holder === undefined) throw new Error(`skill name ${parsed.name} was not created`);
-          throw new SkillNameTakenError(
-            { namespace: parsed.namespace, skillId: holder.id },
-            parsed.name,
-          );
-        }
+        await tx.insert(skills).values({
+          id,
+          namespace: parsed.namespace,
+          name: parsed.name,
+          currentVersion: 1,
+          createdAt: timestamp,
+        });
         await tx.insert(skillVersions).values({
           namespace: parsed.namespace,
           skillId: id,

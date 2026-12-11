@@ -150,18 +150,14 @@ export const skills = pgTable(
   {
     namespace: text("namespace").notNull(),
     id: text("id").notNull(),
-    // The skill's, not a version's: no update moves it.
+    // The skill's, not a version's: no update moves it. Not unique —
+    // the id is the skill's identity.
     name: text("name").notNull(),
     // Pointer to the latest immutable snapshot.
     currentVersion: integer("current_version").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
-  (t) => [
-    primaryKey({ columns: [t.namespace, t.id] }),
-    // One skill per name in a namespace, structurally: of concurrent
-    // creates of a name, the index lets one in.
-    uniqueIndex("skills_one_per_name").on(t.namespace, t.name),
-  ],
+  (t) => [primaryKey({ columns: [t.namespace, t.id] })],
 );
 
 // Immutable snapshots of every skill version. The PK is the

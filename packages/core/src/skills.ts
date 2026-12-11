@@ -30,9 +30,10 @@ export type SkillArchiveDigest = z.infer<typeof SkillArchiveDigest>;
 // What the agent knows a skill by, and the folder its files land in, so
 // it is spelled the way the Agent Skills format spells it
 // (agentskills.io/specification): 1 to 64 lowercase letters, digits and
-// single hyphens, with no hyphen at either end. A namespace has one
-// skill per name. The name belongs to the skill, not to a version: a
-// renamed skill is another skill.
+// single hyphens, with no hyphen at either end. A name identifies
+// nothing: two skills in a namespace may share one, and a skill is
+// referred to by its id. The name belongs to the skill, not to a
+// version: a renamed skill is another skill.
 export const SkillName = z
   .string()
   .max(64, "at most 64 characters")

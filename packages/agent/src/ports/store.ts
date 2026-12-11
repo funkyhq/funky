@@ -164,12 +164,10 @@ export interface Store {
 
   // --- skills ---
 
-  /** Create a skill at version 1. Namespace must be specified. A
-   *  namespace has one skill per name: a name already taken throws
-   *  SkillNameTakenError, which names the skill holding it — a new
-   *  upload of that skill is an updateSkill. Of concurrent creates of
-   *  one name, exactly one succeeds. The same name in another namespace
-   *  is another skill. */
+  /** Create a skill at version 1. Namespace must be specified. Every
+   *  call makes a new skill with an id of its own, whatever its name: a
+   *  name is not unique, so a second create of one is a second skill,
+   *  never a new version of the first — that is an updateSkill. */
   createSkill(req: CreateSkillRequest): Promise<SkillRef>;
   /** Returns the skill at its latest version, or at the exact version
    *  when the ref specifies one. An unknown or foreign skill, or a
@@ -409,25 +407,6 @@ export class SessionNotIdleError extends Error {
     this.name = "SessionNotIdleError";
     this.namespace = ref.namespace;
     this.sessionId = ref.sessionId;
-  }
-}
-
-/** Thrown when a skill is created under a name the namespace already
- *  has a skill for. It names that skill, so the caller can upload to it
- *  instead. */
-export class SkillNameTakenError extends Error {
-  readonly namespace: string;
-  readonly skillName: string;
-  readonly skillId: string;
-
-  constructor(holder: SkillRef, skillName: string) {
-    super(
-      `skill name ${skillName} is taken in namespace ${holder.namespace} by skill ${holder.skillId}`,
-    );
-    this.name = "SkillNameTakenError";
-    this.namespace = holder.namespace;
-    this.skillName = skillName;
-    this.skillId = holder.skillId;
   }
 }
 

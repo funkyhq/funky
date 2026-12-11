@@ -31,7 +31,7 @@ const SHIPPED: Record<string, string> = {
     "f00e903f1c74e18688eeb25281912641c093f51db55abe170935afd883328ea8",
   "20261207181500_add_usage_event_api_key_secret":
     "4ddd8854bb0d8f816e9a839d6c936ff00b9cfaf792878588c40302c0208a964c",
-  "20261211000059_add_skills": "7fc0cc3c2b7301cd82669531c4af7798168d66f695c7ac74aa4d81835b1ecb51",
+  "20261211000059_add_skills": "18ed05e5c40d6ade2ec7871c2e64e3127ac6f1b2ddfa95d8b5e0d9a88deeaaf0",
 };
 
 const hashes = new Map(migrations.map((m) => [m.name, m.hash]));

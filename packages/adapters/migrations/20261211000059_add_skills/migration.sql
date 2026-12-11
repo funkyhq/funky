@@ -10,17 +10,14 @@ CREATE TABLE skills (
   namespace text NOT NULL,
   id text NOT NULL,
   -- What the agent knows the skill by. It is the skill's, not a
-  -- version's: no upload moves it.
+  -- version's: no upload moves it. Not unique: two skills in a namespace
+  -- may share a name, and the id is what refers to one.
   name text NOT NULL,
   -- The latest version; a new upload moves this pointer forward.
   current_version integer NOT NULL,
   created_at timestamptz NOT NULL,
   PRIMARY KEY (namespace, id)
 );
-
--- One skill per name in a namespace, structurally: of concurrent creates
--- of one name, exactly one commits. Namespace leads, like every key.
-CREATE UNIQUE INDEX skills_one_per_name ON skills (namespace, name);
 
 CREATE TABLE skill_versions (
   namespace text NOT NULL,
