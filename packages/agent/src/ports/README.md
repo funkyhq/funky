@@ -11,7 +11,7 @@ what they are.
 | `SandboxProvider`   | sandboxes by id: create, reattach, list; commands and files in one   |
 | `SecretProvider`    | a namespace's keys: the api writes them, the worker reads them       |
 | `SkillArchives`     | a namespace's skill files: the api puts them, the worker gets them   |
-| `Store`             | the single source of truth: 27 methods, two write paths              |
+| `Store`             | the single source of truth: 31 methods, two write paths              |
 | `UsageSink`         | one usage event out to a metering receiver; resolves once it took it |
 
 Why the ports live here and not elsewhere:

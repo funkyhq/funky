@@ -40,6 +40,7 @@ export {
   ArchivedError,
   FencedError,
   SessionNotIdleError,
+  SkillNameTakenError,
   USAGE_HANDOFF_MS,
   VersionConflictError,
 } from "./ports/store";

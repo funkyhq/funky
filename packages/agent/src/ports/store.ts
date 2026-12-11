@@ -6,20 +6,26 @@ import type {
   CountActiveSessionsRequest,
   CreateAgentConfigRequest,
   CreateSessionRequest,
+  CreateSkillRequest,
   CreateTaskRequest,
   EntryUsage,
   InputId,
   IntakeResult,
   ListAgentConfigsRequest,
   ListSessionsRequest,
+  ListSkillsRequest,
   ListTasksRequest,
   PendingInput,
   Session,
   SessionEntry,
   SessionRef,
+  Skill,
+  SkillRef,
+  SkillVersionRef,
   Task,
   TaskRef,
   UpdateAgentConfigRequest,
+  UpdateSkillRequest,
   UsageEvent,
   UsageEventRef,
   UsageSummary,
@@ -155,6 +161,32 @@ export interface Store {
    *  nothing with it — a caller that caps concurrent runs compares the
    *  count to its own limit before it sends work. */
   countActiveSessions(req: CountActiveSessionsRequest): Promise<number>;
+
+  // --- skills ---
+
+  /** Create a skill at version 1. Namespace must be specified. A
+   *  namespace has one skill per name: a name already taken throws
+   *  SkillNameTakenError, which names the skill holding it — a new
+   *  upload of that skill is an updateSkill. Of concurrent creates of
+   *  one name, exactly one succeeds. The same name in another namespace
+   *  is another skill. */
+  createSkill(req: CreateSkillRequest): Promise<SkillRef>;
+  /** Returns the skill at its latest version, or at the exact version
+   *  when the ref specifies one. An unknown or foreign skill, or a
+   *  version it never had, is undefined. */
+  getSkill(ref: SkillRef | SkillVersionRef): Promise<Skill | undefined>;
+  /**
+   * Add a version to one namespace's skill: the next number, holding
+   * this description and archive. Every call adds one, a repeat of the
+   * current version included — the store does not compare uploads.
+   * Earlier versions are never changed and stay readable, and the name
+   * is the skill's, so no update moves it. Concurrent updates each get
+   * a version of their own. An unknown or foreign id is undefined.
+   */
+  updateSkill(ref: SkillRef, req: UpdateSkillRequest): Promise<Skill | undefined>;
+  /** One namespace's skills, each at its latest version, newest skill
+   *  first — see ListSkillsRequest. */
+  listSkills(req: ListSkillsRequest): Promise<Skill[]>;
 
   // --- tasks ---
 
@@ -377,6 +409,25 @@ export class SessionNotIdleError extends Error {
     this.name = "SessionNotIdleError";
     this.namespace = ref.namespace;
     this.sessionId = ref.sessionId;
+  }
+}
+
+/** Thrown when a skill is created under a name the namespace already
+ *  has a skill for. It names that skill, so the caller can upload to it
+ *  instead. */
+export class SkillNameTakenError extends Error {
+  readonly namespace: string;
+  readonly skillName: string;
+  readonly skillId: string;
+
+  constructor(holder: SkillRef, skillName: string) {
+    super(
+      `skill name ${skillName} is taken in namespace ${holder.namespace} by skill ${holder.skillId}`,
+    );
+    this.name = "SkillNameTakenError";
+    this.namespace = holder.namespace;
+    this.skillName = skillName;
+    this.skillId = holder.skillId;
   }
 }
 

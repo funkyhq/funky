@@ -142,6 +142,51 @@ export const sessions = pgTable(
   ],
 );
 
+// A skill's identity: its name, and a pointer to its latest version.
+// What a version says lives in skill_versions; the files live outside
+// the database, behind the SkillArchives port.
+export const skills = pgTable(
+  "skills",
+  {
+    namespace: text("namespace").notNull(),
+    id: text("id").notNull(),
+    // The skill's, not a version's: no update moves it.
+    name: text("name").notNull(),
+    // Pointer to the latest immutable snapshot.
+    currentVersion: integer("current_version").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.namespace, t.id] }),
+    // One skill per name in a namespace, structurally: of concurrent
+    // creates of a name, the index lets one in.
+    uniqueIndex("skills_one_per_name").on(t.namespace, t.name),
+  ],
+);
+
+// Immutable snapshots of every skill version. The PK is the
+// SkillVersionRef verbatim.
+export const skillVersions = pgTable(
+  "skill_versions",
+  {
+    namespace: text("namespace").notNull(),
+    skillId: text("skill_id").notNull(),
+    version: integer("version").notNull(),
+    description: text("description").notNull(),
+    // The SHA-256 the version's files are filed under (core
+    // SkillArchiveDigest). Not a foreign key: the archive is a file.
+    archive: text("archive").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.namespace, t.skillId, t.version] }),
+    foreignKey({
+      columns: [t.namespace, t.skillId],
+      foreignColumns: [skills.namespace, skills.id],
+    }),
+  ],
+);
+
 export const tasks = pgTable(
   "tasks",
   {

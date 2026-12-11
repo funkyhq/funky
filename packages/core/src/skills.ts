@@ -6,10 +6,16 @@ import { z } from "zod";
  * whatever scripts and references that file points at. A user uploads
  * one as an archive, and agent configs refer to it by id.
  *
- * The vocabulary arrives with what interprets it. This file starts with
- * the one thing the SkillArchives port speaks, the address of an
- * archive; the skill's own row joins it with the Store methods that
- * keep one.
+ * A skill is two things kept in two places. Its row, in the Store, says
+ * what it is: a name, a description, and which archive holds its files.
+ * The archive itself lives behind the SkillArchives port, filed by its
+ * digest. The split follows who reads what: inference needs only names
+ * and descriptions, before any sandbox exists; the files are read once,
+ * when a sandbox is created.
+ *
+ * A skill has versions, like an agent config: an upload to an existing
+ * skill adds one, and every version stays readable, because a session
+ * keeps the versions it started with.
  */
 
 // What an uploaded archive is filed under: the SHA-256 of its bytes, as
@@ -20,3 +26,84 @@ export const SkillArchiveDigest = z
   .string()
   .regex(/^[0-9a-f]{64}$/, "a SHA-256 digest: 64 lowercase hex digits");
 export type SkillArchiveDigest = z.infer<typeof SkillArchiveDigest>;
+
+// What the agent knows a skill by, and the folder its files land in, so
+// it is spelled the way the Agent Skills format spells it
+// (agentskills.io/specification): 1 to 64 lowercase letters, digits and
+// single hyphens, with no hyphen at either end. A namespace has one
+// skill per name. The name belongs to the skill, not to a version: a
+// renamed skill is another skill.
+export const SkillName = z
+  .string()
+  .max(64, "at most 64 characters")
+  .regex(
+    /^[a-z0-9]+(-[a-z0-9]+)*$/,
+    "lowercase letters, digits and single hyphens, with no hyphen at either end",
+  );
+export type SkillName = z.infer<typeof SkillName>;
+
+// What the skill does and when to use it: the one thing about a skill
+// the agent sees before it decides to load it, so it must say something.
+// The format's own limit, 1024 characters.
+export const SkillDescription = z
+  .string()
+  .max(1024, "at most 1024 characters")
+  .regex(/\S/, "must not be blank");
+export type SkillDescription = z.infer<typeof SkillDescription>;
+
+/** A skill version number. Versions count up from 1, and the ceiling is
+ *  the store's, as an agent config version's is: a Postgres integer. */
+export const SkillVersionNumber = z.number().int().min(1).max(2_147_483_647);
+
+/** A namespace-scoped reference to a skill. */
+export const SkillRef = z.object({
+  namespace: z.string().min(1),
+  skillId: z.string().min(1),
+});
+export type SkillRef = z.infer<typeof SkillRef>;
+
+/** A namespace-scoped reference to one immutable skill version. */
+export const SkillVersionRef = SkillRef.extend({
+  version: SkillVersionNumber,
+});
+export type SkillVersionRef = z.infer<typeof SkillVersionRef>;
+
+// The first upload of a skill. `archive` is the digest SkillArchives.put
+// returned for the uploaded files: the caller stores the archive first
+// and creates the row second, so a row never names an archive that
+// isn't there.
+export const CreateSkillRequest = z.object({
+  namespace: z.string().min(1),
+  name: SkillName,
+  description: SkillDescription,
+  archive: SkillArchiveDigest,
+});
+export type CreateSkillRequest = z.infer<typeof CreateSkillRequest>;
+
+// A later upload: the next version. Both fields, always — a version is
+// the whole of one upload, and the description is read from the same
+// SKILL.md the archive holds, so there is no half of it to carry forward.
+export const UpdateSkillRequest = z.object({
+  description: SkillDescription,
+  archive: SkillArchiveDigest,
+});
+export type UpdateSkillRequest = z.infer<typeof UpdateSkillRequest>;
+
+// The row is its own ref. `version` is the version this row describes:
+// the latest, or the one a SkillVersionRef asked for. createdAt is the
+// skill's first upload, updatedAt this version's.
+export const Skill = SkillRef.extend({
+  ...CreateSkillRequest.omit({ namespace: true }).shape,
+  version: SkillVersionNumber,
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+export type Skill = z.infer<typeof Skill>;
+
+/** Lists one namespace's skills with keyset pagination, newest first. */
+export const ListSkillsRequest = z.object({
+  namespace: z.string().min(1),
+  limit: z.number().int().min(1),
+  after: z.string().min(1).optional(),
+});
+export type ListSkillsRequest = z.infer<typeof ListSkillsRequest>;

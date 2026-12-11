@@ -6,6 +6,7 @@
 // The harness provides a controllable clock so lease expiry is tested by
 // advancing time, never by sleeping.
 
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   type AgentConfigRef,
@@ -13,9 +14,11 @@ import {
   type CreateAgentConfigRequest,
   type Credential,
   type CreateSessionRequest,
+  type CreateSkillRequest,
   DEFAULT_NAMESPACE,
   type RuntimeUsageEvent,
   type SessionRef,
+  type SkillRef,
   type UsageEvent,
   type UserMessage,
   type WorkItemRef,
@@ -25,6 +28,7 @@ import {
   type CommitStepRequest,
   FencedError,
   SessionNotIdleError,
+  SkillNameTakenError,
   type Store,
   USAGE_HANDOFF_MS,
   VersionConflictError,
@@ -48,6 +52,9 @@ const GITHUB: Credential = {
 };
 const MONID_KEY = "monid keys add --key monid_funky_injected --label funky";
 const SKILL_FILE = "mkdir -p ~/skills && cat > ~/skills/SKILL.md <<'EOF'\n# Monid\nEOF";
+
+/** The digest a skill archive with these bytes is filed under. */
+const archiveOf = (files: string) => createHash("sha256").update(files).digest("hex");
 
 export interface StoreHarness {
   store: Store;
@@ -762,6 +769,348 @@ export function describeStoreConformance(
         ).rejects.toThrow("unknown cursor");
         await expect(
           store.listAgentConfigs({ namespace: "tenant-a", limit: 10, after: foreign }),
+        ).rejects.toThrow("unknown cursor");
+      });
+    });
+
+    describe("skills", () => {
+      async function newSkill(overrides: Partial<CreateSkillRequest> = {}): Promise<SkillRef> {
+        return store.createSkill({
+          namespace: DEFAULT_NAMESPACE,
+          name: "linear-report",
+          description: "Report progress to Linear. Use when a task came from a Linear issue.",
+          archive: archiveOf("linear-report v1"),
+          ...overrides,
+        });
+      }
+
+      it("round-trips a skill through create and get, at version 1", async () => {
+        const ref = await newSkill();
+        expect(ref).toEqual({ namespace: DEFAULT_NAMESPACE, skillId: expect.any(String) });
+
+        const skill = await store.getSkill(ref);
+        expect(skill).toEqual({
+          ...ref,
+          name: "linear-report",
+          description: "Report progress to Linear. Use when a task came from a Linear issue.",
+          archive: archiveOf("linear-report v1"),
+          version: 1,
+          createdAt: expect.any(String),
+          updatedAt: expect.any(String),
+        });
+        expect(skill?.updatedAt).toBe(skill?.createdAt);
+      });
+
+      it("rejects an invalid create request at the boundary", async () => {
+        const valid = {
+          namespace: DEFAULT_NAMESPACE,
+          name: "linear-report",
+          description: "Report progress to Linear.",
+          archive: archiveOf("linear-report v1"),
+        };
+        for (const invalid of [
+          { ...valid, namespace: "" },
+          { ...valid, name: "" },
+          { ...valid, name: "Linear-Report" },
+          { ...valid, name: "linear_report" },
+          { ...valid, name: "-linear" },
+          { ...valid, name: "linear--report" },
+          { ...valid, name: "a".repeat(65) },
+          { ...valid, description: "" },
+          { ...valid, description: " \n" },
+          { ...valid, description: "d".repeat(1025) },
+          { ...valid, archive: "not-a-digest" },
+          { ...valid, archive: archiveOf("x").toUpperCase() },
+          { namespace: valid.namespace, name: valid.name, description: valid.description },
+        ]) {
+          await expect(store.createSkill(invalid as CreateSkillRequest)).rejects.toThrow();
+        }
+        expect(await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 10 })).toEqual([]);
+      });
+
+      it("refuses a name the namespace already has, naming the skill that holds it", async () => {
+        const holder = await newSkill();
+        const before = await store.getSkill(holder);
+
+        const taken = await newSkill({
+          description: "Another skill by the same name.",
+          archive: archiveOf("another"),
+        }).catch((error: unknown) => error);
+        expect(taken).toBeInstanceOf(SkillNameTakenError);
+        expect(taken).toMatchObject({
+          namespace: DEFAULT_NAMESPACE,
+          skillName: "linear-report",
+          skillId: holder.skillId,
+        });
+
+        // The holder is untouched, and nothing else was created.
+        expect(await store.getSkill(holder)).toEqual(before);
+        expect(await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 10 })).toEqual([
+          before,
+        ]);
+      });
+
+      it("lets exactly one concurrent create of a name succeed", async () => {
+        const outcomes = await Promise.allSettled(
+          Array.from({ length: 6 }, (_, i) => newSkill({ archive: archiveOf(`racer ${i}`) })),
+        );
+        const created = outcomes.filter((o) => o.status === "fulfilled");
+        const refused = outcomes.filter((o) => o.status === "rejected");
+        expect(created).toHaveLength(1);
+        expect(refused).toHaveLength(5);
+
+        const [winner] = await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 10 });
+        expect(winner?.version).toBe(1);
+        for (const outcome of refused) {
+          expect(outcome.reason).toBeInstanceOf(SkillNameTakenError);
+          expect(outcome.reason).toMatchObject({ skillId: winner?.skillId });
+        }
+      });
+
+      it("keeps one name in two namespaces as two skills", async () => {
+        const a = await newSkill({ namespace: "tenant-a", archive: archiveOf("a") });
+        const b = await newSkill({ namespace: "tenant-b", archive: archiveOf("b") });
+
+        expect(b.skillId).not.toBe(a.skillId);
+        expect((await store.getSkill(a))?.archive).toBe(archiveOf("a"));
+        expect((await store.getSkill(b))?.archive).toBe(archiveOf("b"));
+      });
+
+      it("adds a version on update, keeping the skill's id, name and createdAt", async () => {
+        const ref = await newSkill();
+        const first = await store.getSkill(ref);
+        clock.advance(60_000);
+
+        const updated = await store.updateSkill(ref, {
+          description: "Report progress and blockers to Linear.",
+          archive: archiveOf("linear-report v2"),
+        });
+
+        expect(updated).toEqual({
+          ...ref,
+          name: "linear-report",
+          description: "Report progress and blockers to Linear.",
+          archive: archiveOf("linear-report v2"),
+          version: 2,
+          createdAt: first?.createdAt,
+          updatedAt: expect.any(String),
+        });
+        // The version's own time, not the skill's.
+        expect(
+          Date.parse(updated!.updatedAt) - Date.parse(first!.updatedAt),
+        ).toBeGreaterThanOrEqual(60_000);
+        // A get without a version is the latest.
+        expect(await store.getSkill(ref)).toEqual(updated);
+      });
+
+      it("keeps every prior skill version as an immutable snapshot", async () => {
+        const ref = await newSkill();
+        const v1 = await store.getSkill(ref);
+        clock.advance(1_000);
+        const v2 = await store.updateSkill(ref, {
+          description: "second",
+          archive: archiveOf("linear-report v2"),
+        });
+        clock.advance(1_000);
+        const v3 = await store.updateSkill(ref, {
+          description: "third",
+          archive: archiveOf("linear-report v3"),
+        });
+
+        expect(await store.getSkill({ ...ref, version: 1 })).toEqual(v1);
+        expect(await store.getSkill({ ...ref, version: 2 })).toEqual(v2);
+        expect(await store.getSkill({ ...ref, version: 3 })).toEqual(v3);
+        expect(await store.getSkill({ ...ref, version: 4 })).toBeUndefined();
+        expect([v1?.version, v2?.version, v3?.version]).toEqual([1, 2, 3]);
+      });
+
+      it("adds a version for a repeat of the current upload too", async () => {
+        const ref = await newSkill();
+        const first = await store.getSkill(ref);
+
+        const repeat = await store.updateSkill(ref, {
+          description: first!.description,
+          archive: first!.archive,
+        });
+
+        expect(repeat).toMatchObject({
+          version: 2,
+          description: first!.description,
+          archive: first!.archive,
+        });
+      });
+
+      it("gives each of several concurrent updates a version of its own", async () => {
+        const ref = await newSkill();
+
+        const updated = await Promise.all(
+          Array.from({ length: 6 }, (_, i) =>
+            store.updateSkill(ref, {
+              description: `upload ${i}`,
+              archive: archiveOf(`upload ${i}`),
+            }),
+          ),
+        );
+
+        expect(updated.map((skill) => skill?.version).sort()).toEqual([2, 3, 4, 5, 6, 7]);
+        expect((await store.getSkill(ref))?.version).toBe(7);
+        // Each version holds exactly the upload that was handed its number.
+        for (const skill of updated) {
+          expect(await store.getSkill({ ...ref, version: skill!.version })).toEqual(skill);
+        }
+      });
+
+      it("treats an unknown or foreign update target as absent", async () => {
+        const ref = await newSkill({ namespace: "tenant-a" });
+        const before = await store.getSkill(ref);
+        const upload = { description: "second", archive: archiveOf("v2") };
+
+        expect(
+          await store.updateSkill({ namespace: "tenant-a", skillId: "nope" }, upload),
+        ).toBeUndefined();
+        expect(
+          await store.updateSkill({ namespace: "tenant-b", skillId: ref.skillId }, upload),
+        ).toBeUndefined();
+        expect(await store.getSkill(ref)).toEqual(before);
+      });
+
+      it("rejects an invalid update request at the boundary", async () => {
+        const ref = await newSkill();
+        const before = await store.getSkill(ref);
+
+        for (const invalid of [
+          { description: "", archive: archiveOf("v2") },
+          { description: "second", archive: "not-a-digest" },
+          { description: "second" },
+          { archive: archiveOf("v2") },
+          {},
+        ]) {
+          await expect(
+            store.updateSkill(ref, invalid as { description: string; archive: string }),
+          ).rejects.toThrow();
+        }
+        expect(await store.getSkill(ref)).toEqual(before);
+      });
+
+      it("returns undefined for unknown or foreign skill refs, and rejects a version that is not one", async () => {
+        const ref = await newSkill({ namespace: "tenant-a" });
+
+        expect(await store.getSkill({ namespace: "tenant-a", skillId: "nope" })).toBeUndefined();
+        expect(
+          await store.getSkill({ namespace: "tenant-b", skillId: ref.skillId }),
+        ).toBeUndefined();
+        expect(
+          await store.getSkill({ namespace: "tenant-b", skillId: ref.skillId, version: 1 }),
+        ).toBeUndefined();
+        for (const version of [0, -1, 1.5, 2_147_483_648]) {
+          await expect(store.getSkill({ ...ref, version })).rejects.toThrow();
+        }
+      });
+    });
+
+    describe("listing skills", () => {
+      /** n skills, each a tick newer than the last, oldest id first. */
+      async function skillIds(n: number, namespace = DEFAULT_NAMESPACE): Promise<string[]> {
+        const ids: string[] = [];
+        for (let i = 0; i < n; i++) {
+          const ref = await store.createSkill({
+            namespace,
+            name: `skill-${i}`,
+            description: `skill ${i}`,
+            archive: archiveOf(`skill ${i}`),
+          });
+          ids.push(ref.skillId);
+          clock.advance(1_000);
+        }
+        return ids;
+      }
+
+      /** Walk the whole list one small page at a time. */
+      async function walk(namespace: string, limit: number): Promise<string[]> {
+        const ids: string[] = [];
+        let after: string | undefined;
+        for (let guard = 0; guard < 20; guard++) {
+          const page = await store.listSkills({ namespace, limit, after });
+          expect(page.length).toBeLessThanOrEqual(limit);
+          if (page.length === 0) return ids;
+          ids.push(...page.map((skill) => skill.skillId));
+          after = page[page.length - 1]?.skillId;
+        }
+        throw new Error("walk did not terminate");
+      }
+
+      it("lists a namespace's skills newest first, whole rows", async () => {
+        const [oldest, middle, newest] = await skillIds(3);
+        const skills = await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 10 });
+        expect(skills.map((skill) => skill.skillId)).toEqual([newest, middle, oldest]);
+        // The same shape a get returns — one row mapping, not two.
+        expect(skills[0]).toEqual(
+          await store.getSkill({ namespace: DEFAULT_NAMESPACE, skillId: newest! }),
+        );
+      });
+
+      it("lists each skill once, at its latest version, where its creation put it", async () => {
+        const [oldest, middle, newest] = await skillIds(3);
+        // An upload to the oldest skill changes what its row says, not
+        // where it sorts: the order is the skills' creation order.
+        const updated = await store.updateSkill(
+          { namespace: DEFAULT_NAMESPACE, skillId: oldest! },
+          { description: "second", archive: archiveOf("second") },
+        );
+
+        const skills = await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 10 });
+        expect(skills.map((skill) => skill.skillId)).toEqual([newest, middle, oldest]);
+        expect(skills[2]).toEqual(updated);
+        expect(skills[2]?.version).toBe(2);
+      });
+
+      it("bounds the page at limit and resumes strictly after the cursor", async () => {
+        const [oldest, middle, newest] = await skillIds(3);
+        const first = await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 2 });
+        expect(first.map((skill) => skill.skillId)).toEqual([newest, middle]);
+        const second = await store.listSkills({
+          namespace: DEFAULT_NAMESPACE,
+          limit: 2,
+          after: middle,
+        });
+        expect(second.map((skill) => skill.skillId)).toEqual([oldest]);
+        expect(
+          await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 2, after: oldest }),
+        ).toEqual([]);
+      });
+
+      it("pages an unadvanced clock without dropping or duplicating a row", async () => {
+        // No clock advance: created_at ties are likely, so this pins the
+        // (createdAt, id) key's total order — walking in pages must equal
+        // the whole list exactly.
+        for (let i = 0; i < 5; i++) {
+          await store.createSkill({
+            namespace: DEFAULT_NAMESPACE,
+            name: `tied-${i}`,
+            description: `tied ${i}`,
+            archive: archiveOf(`tied ${i}`),
+          });
+        }
+        const whole = await store.listSkills({ namespace: DEFAULT_NAMESPACE, limit: 10 });
+        expect(whole).toHaveLength(5);
+        expect(await walk(DEFAULT_NAMESPACE, 2)).toEqual(whole.map((skill) => skill.skillId));
+      });
+
+      it("scopes the list to one namespace — a page walk never crosses the boundary", async () => {
+        const a = await skillIds(3, "tenant-a");
+        const b = await skillIds(2, "tenant-b");
+        expect(await walk("tenant-a", 2)).toEqual([...a].reverse());
+        expect(await walk("tenant-b", 2)).toEqual([...b].reverse());
+        expect(await store.listSkills({ namespace: "tenant-c", limit: 10 })).toEqual([]);
+      });
+
+      it("rejects a cursor it cannot resolve — a foreign one like a nonexistent one", async () => {
+        const [foreign] = await skillIds(1, "tenant-b");
+        await expect(
+          store.listSkills({ namespace: "tenant-a", limit: 10, after: "nope" }),
+        ).rejects.toThrow("unknown cursor");
+        await expect(
+          store.listSkills({ namespace: "tenant-a", limit: 10, after: foreign }),
         ).rejects.toThrow("unknown cursor");
       });
     });
