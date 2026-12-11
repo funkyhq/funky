@@ -130,10 +130,14 @@ export interface Store {
 
   /** Create a session, making its config durable against later edits:
    *  PINS the requested agent version (or the latest when omitted), which
-   *  carries both the behavior and the sandbox. Namespace must be
-   *  specified. Rejects an unknown config or version with namespace-scoped
-   *  checks, so foreign ids remain indistinguishable from nonexistent
-   *  ones, and an archived config with ArchivedError. Archiving and
+   *  carries both the behavior and the sandbox. The pinned version's
+   *  skills are settled in the same transaction and stored on the
+   *  session: one that names a version keeps it, one that doesn't takes
+   *  the skill's latest at that moment, so a later upload reaches new
+   *  sessions and never this one. Namespace must be specified. Rejects
+   *  an unknown config or version with namespace-scoped checks, so
+   *  foreign ids remain indistinguishable from nonexistent ones, and
+   *  an archived config with ArchivedError. Archiving and
    *  creating are serialized on the config row: a session either commits
    *  before an archive or sees it — never lands after one. */
   createSession(req: CreateSessionRequest): Promise<SessionRef>;
@@ -206,7 +210,9 @@ export interface Store {
   // --- tasks ---
 
   /** Create a task and start it: one transaction creates the session
-   *  (pinning the agent version exactly as createSession does), logs
+   *  (pinning the agent version and settling its skills exactly as
+   *  createSession does; the session holds them, the task row does not
+   *  repeat them), logs
    *  the content as its first message, and readies the inference item
    *  that starts its run. Rejects what createSession rejects — an
    *  unknown or foreign config or version as "unknown", an archived

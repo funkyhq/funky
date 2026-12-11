@@ -65,6 +65,47 @@ async function seedSession(
 }
 
 describe("POST /v1/sessions", () => {
+  it("answers with the session's skills, each at the version it will keep", async () => {
+    const skill = (name: string) =>
+      store.createSkill({
+        namespace: "default",
+        name,
+        description: `What ${name} does.`,
+        archive: "0".repeat(64),
+      });
+    const report = await skill("linear-report");
+    const review = await skill("code-review");
+    await store.updateSkill(review, { description: "Second.", archive: "1".repeat(64) });
+    const { agentConfigId } = await seedConfigs(app);
+    await post(app, `/v1/agent-configs/${agentConfigId}`, {
+      skills: [{ skillId: report.skillId }, { skillId: review.skillId, version: 1 }],
+    });
+
+    const created = await post(app, "/v1/sessions", { agentConfigId });
+    expect(created.status).toBe(201);
+    const session = await created.json();
+    expect(session.skills).toEqual([
+      { skillId: report.skillId, version: 1 },
+      { skillId: review.skillId, version: 1 },
+    ]);
+
+    // A new upload reaches the next session, and not this one. The
+    // caller can't choose: skills in a create body are not read.
+    await store.updateSkill(report, { description: "Second.", archive: "1".repeat(64) });
+    const next = await (await post(app, "/v1/sessions", { agentConfigId, skills: [] })).json();
+    expect(next.skills).toEqual([
+      { skillId: report.skillId, version: 2 },
+      { skillId: review.skillId, version: 1 },
+    ]);
+    expect(await (await get(app, `/v1/sessions/${session.id}`)).json()).toEqual(session);
+
+    // A session on a config version with no skills has none.
+    const bare = await (
+      await post(app, "/v1/sessions", { agentConfigId, agentConfigVersion: 1 })
+    ).json();
+    expect(bare.skills).toEqual([]);
+  });
+
   it("creates and returns the materialized session, 201", async () => {
     const configs = await seedConfigs(app);
     const res = await post(app, "/v1/sessions", {

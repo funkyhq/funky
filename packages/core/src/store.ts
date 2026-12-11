@@ -9,7 +9,7 @@ import {
 } from "./environment";
 import { JsonValue, Usage, UserMessage } from "./messages";
 import { InferenceConfig } from "./inference";
-import { AgentSkills } from "./skills";
+import { AgentSkills, SessionSkills } from "./skills";
 
 /**
  * The Store port's vocabulary — the rows and results both sides of the
@@ -209,6 +209,10 @@ export const Session = SessionRef.extend({
   // Materialized from the request or the agent config's latest version.
   // The pinned version carries the session's sandbox (network, packages).
   agentConfigVersion: AgentConfigVersionNumber,
+  // Materialized from the pinned config version's skills, each settled
+  // to one version of the skill at creation (core SessionSkill). [] when
+  // the config names none.
+  skills: SessionSkills,
   // The session's one workspace, registered by the driver's first
   // execute_tools claim (Store.bindSandbox); absent until then.
   sandboxId: z.string().optional(),
