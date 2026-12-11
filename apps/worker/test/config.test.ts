@@ -45,7 +45,15 @@ describe("loadConfig — valid input", () => {
       dbPoolMax: 10,
       infisical: null,
       usageWebhook: null,
+      skillsDir: null,
     });
+  });
+
+  it("reads FUNKY_SKILLS_DIR as the skill storage, and a blank one as unset", () => {
+    expect(loadConfig({ ...BASE, FUNKY_SKILLS_DIR: "/var/lib/funky/skills" }).skillsDir).toBe(
+      "/var/lib/funky/skills",
+    );
+    expect(loadConfig({ ...BASE, FUNKY_SKILLS_DIR: "  " }).skillsDir).toBeNull();
   });
 
   it("parses the numeric knobs", () => {

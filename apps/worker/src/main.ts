@@ -2,7 +2,8 @@
 // service split, and the only file that touches process.env or the
 // network. Pure composition: pg store, one AI SDK inference adapter per
 // model-provider key (providers.ts), E2B sandboxes, the Infisical
-// secret store when one is configured, the four workspace tools —
+// secret store when one is configured, the skills directory when one
+// is, the four workspace tools —
 // handed to FUNKY_CONCURRENCY drivers run side by side, each returning
 // only on drain. The loop knows nothing of its siblings: what makes N
 // of them safe is the store (one open item per session, SKIP LOCKED
@@ -28,12 +29,16 @@ import {
   createUsageDelivery,
   type DriverDeps,
   ensureSandbox,
+  installSkills,
   pauseSessionSandbox,
   resolveCredentials,
+  resolveSkills,
   runDriver,
+  type SandboxSkill,
   sandboxToolSpecs,
 } from "@funky/agent";
 import {
+  createDirectorySkillArchives,
   createE2bProvider,
   createHttpUsageSink,
   createInfisicalSecretProvider,
@@ -55,6 +60,10 @@ const sandboxes = createE2bProvider({ apiKey: cfg.e2bApiKey, timeoutMs: cfg.sand
 // writes to. None configured fails only the runs whose config has
 // credentials.
 const secrets = cfg.infisical ? createInfisicalSecretProvider(cfg.infisical) : null;
+// Where sessions' skills are read from: the directory the api's
+// /v1/skills writes to, mounted here as well. None configured fails
+// only the runs of sessions that have skills.
+const skillArchives = cfg.skillsDir ? createDirectorySkillArchives({ dir: cfg.skillsDir }) : null;
 // The registry the driver routes each claim's `inference.provider` on:
 // its keys are the providers this worker serves, nothing more.
 const providers = wireProviders(cfg.providerKeys);
@@ -86,7 +95,9 @@ const deps: DriverDeps = {
   // version the session pinned at create — immutable, so a later edit
   // cannot reshape a running session's world. Its credentials' keys are
   // read only when a sandbox is created, so a key put or deleted later
-  // reaches the session's next sandbox, not the one it has.
+  // reaches the session's next sandbox, not the one it has. The
+  // session's skills are read then too, before the create, and unpacked
+  // into the new sandbox before it is bound (driver/sandbox-skills.ts).
   bindTools: async (ref) => {
     const session = await store.getSession(ref);
     if (!session) throw new Error(`worker: unknown session ${ref.sessionId}`);
@@ -96,14 +107,28 @@ const deps: DriverDeps = {
       version: session.agentConfigVersion,
     });
     if (!config) throw new Error(`worker: session ${ref.sessionId} has no agent config`);
-    const sandbox = await ensureSandbox(store, sandboxes, ref, async () => ({
-      timeoutMs: cfg.sandboxTimeoutMs,
-      network: config.network,
-      packages: config.packages,
-      setupCommands: config.setupCommands,
-      resources: config.resources,
-      credentials: await resolveCredentials(secrets, session.namespace, config.credentials),
-    }));
+    let skills: SandboxSkill[] = [];
+    const sandbox = await ensureSandbox(
+      store,
+      sandboxes,
+      ref,
+      async () => {
+        const [credentials, resolved] = await Promise.all([
+          resolveCredentials(secrets, session.namespace, config.credentials),
+          resolveSkills(store, skillArchives, session),
+        ]);
+        skills = resolved;
+        return {
+          timeoutMs: cfg.sandboxTimeoutMs,
+          network: config.network,
+          packages: config.packages,
+          setupCommands: config.setupCommands,
+          resources: config.resources,
+          credentials,
+        };
+      },
+      (created) => installSkills(created, skills),
+    );
     return createSandboxTools(sandbox);
   },
   // A run's end pauses its sandbox at once instead of at the TTL, which
@@ -134,7 +159,8 @@ console.log(
   `worker: claiming (providers=${[...providers.keys()].join(",")} ` +
     `concurrency=${cfg.concurrency} lease=${cfg.leaseMs}ms ` +
     `idlePoll=${cfg.idlePollMs}ms drain=${cfg.drainMs}ms bindTimeout=${cfg.bindTimeoutMs}ms ` +
-    `secrets=${secrets ? "infisical" : "off"} usageWebhook=${usage ? "on" : "off"})`,
+    `secrets=${secrets ? "infisical" : "off"} usageWebhook=${usage ? "on" : "off"} ` +
+    `skills=${cfg.skillsDir ?? "off"})`,
 );
 // N drivers over one store and one drain signal: each counts the drain
 // budget down on its own from the shared signal and awaits its own

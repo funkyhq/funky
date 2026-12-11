@@ -4,7 +4,8 @@
 // kill what it created when the registration throws), and
 // replace a binding only when the provider says it is definitively gone.
 // The create options are read only for a create, and a failed read
-// leaves nothing created or bound.
+// leaves nothing created or bound. A created sandbox is prepared before
+// it is registered, and one whose preparation fails is killed unbound.
 
 import { describe, expect, test } from "vitest";
 import type { Session, SessionRef } from "@funky/core";
@@ -161,6 +162,68 @@ describe("ensureSandbox", () => {
     await expect(ensureSandbox(store, provider, s1)).rejects.toThrow("connection reset");
     expect(store.binds).toEqual([{ candidate: "sbx_created", previous: undefined }]);
     expect(killed()).toBe(1);
+  });
+
+  test("prepares a sandbox it created before registering it, and never one it connected to", async () => {
+    const order: string[] = [];
+    const prepare = async (created: Sandbox) => {
+      order.push(`prepare ${created.sandboxId}`);
+    };
+    const watched = (store: ReturnType<typeof fakeStore>) => ({
+      getSession: store.getSession,
+      bindSandbox: async (ref: SessionRef, candidate: string, previous?: string) => {
+        order.push(`bind ${candidate}`);
+        return store.bindSandbox(ref, candidate, previous);
+      },
+    });
+
+    // Created: prepared, then registered.
+    await ensureSandbox(watched(fakeStore()), fakeProvider().provider, s1, undefined, prepare);
+    expect(order).toEqual(["prepare sbx_created", "bind sbx_created"]);
+
+    // Already bound: connected to as it is.
+    order.length = 0;
+    const bound = fakeStore({ sandboxId: "sbx_bound" });
+    await ensureSandbox(watched(bound), fakeProvider().provider, s1, undefined, prepare);
+    expect(order).toEqual([]);
+
+    // A dead binding's replacement is prepared like the first.
+    order.length = 0;
+    const dead = fakeProvider({ deadIds: ["sbx_dead"] });
+    const stale = fakeStore({ sandboxId: "sbx_dead" });
+    await ensureSandbox(watched(stale), dead.provider, s1, undefined, prepare);
+    expect(order).toEqual(["prepare sbx_created", "bind sbx_created"]);
+  });
+
+  test("kills what it created, and registers nothing, when preparing it fails", async () => {
+    const store = fakeStore();
+    const { provider, killed } = fakeProvider();
+    const failed = new SandboxProvisionError("skill linear-report could not be unpacked");
+
+    await expect(
+      ensureSandbox(store, provider, s1, undefined, async () => {
+        throw failed;
+      }),
+    ).rejects.toBe(failed);
+    expect(store.binds).toEqual([]);
+    expect(killed()).toBe(1);
+  });
+
+  test("reads its create options before it prepares", async () => {
+    const order: string[] = [];
+    await ensureSandbox(
+      fakeStore(),
+      fakeProvider().provider,
+      s1,
+      async () => {
+        order.push("options");
+        return {};
+      },
+      async () => {
+        order.push("prepare");
+      },
+    );
+    expect(order).toEqual(["options", "prepare"]);
   });
 
   test("replaces a binding the provider reports definitively gone", async () => {

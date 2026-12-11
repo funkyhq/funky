@@ -5,6 +5,8 @@ export { pauseSessionSandbox } from "./driver/pause-sandbox";
 export { createUsageDelivery } from "./driver/deliver-usage";
 export type { UsageDelivery, UsageDeliveryOptions } from "./driver/deliver-usage";
 export { resolveCredentials } from "./driver/resolve-credentials";
+export { installSkills, resolveSkills, SKILLS_DIR } from "./driver/sandbox-skills";
+export type { SandboxSkill } from "./driver/sandbox-skills";
 export { buildContext } from "./engine/build-context";
 export { inference } from "./engine/inference";
 export type { InferenceDeps, InferenceRequest } from "./engine/inference";

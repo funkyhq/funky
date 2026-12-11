@@ -9,6 +9,8 @@
 // Infisical identity is all of its variables or none, as for the api.
 // The usage webhook is the other, the same way: a URL and its signing
 // secret, both or neither — and neither, the default, sends nothing.
+// Skill storage is optional too: one directory, the one the api writes
+// uploaded skills to, or none.
 import { z } from "zod";
 import { VENDORS } from "./providers";
 
@@ -49,6 +51,12 @@ const EnvSchema = z.object({
   // share and queue on is the pool below, and each polls when idle.
   FUNKY_CONCURRENCY: intKnob(1, 1),
   DB_POOL_MAX: intKnob(1, 10),
+  // The directory uploaded skills are kept in: the api's own
+  // FUNKY_SKILLS_DIR, mounted here too. Blank reads as unset.
+  FUNKY_SKILLS_DIR: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.string().optional(),
+  ),
 });
 
 /** An Infisical Cloud machine identity, signed in with Universal Auth. */
@@ -94,6 +102,10 @@ export type Config = {
   /** Where each usage event is sent (README "Usage webhook"). null = off:
    *  events are still recorded in the store, and nothing is sent. */
   usageWebhook: UsageWebhookConfig | null;
+  /** Where a session's skills are read from when its sandbox is
+   *  created. null = no skill storage: a session with skills fails its
+   *  runs, saying so. */
+  skillsDir: string | null;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -165,6 +177,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       webhookUrl !== undefined && webhookSecret !== undefined
         ? { url: webhookUrl, secret: webhookSecret }
         : null,
+    skillsDir: e.FUNKY_SKILLS_DIR ?? null,
   };
 }
 

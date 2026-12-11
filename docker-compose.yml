@@ -50,6 +50,11 @@ services:
       INFISICAL_CLIENT_SECRET: ${INFISICAL_CLIENT_SECRET:-}
       INFISICAL_PROJECT_ID: ${INFISICAL_PROJECT_ID:-}
       INFISICAL_ENVIRONMENT: ${INFISICAL_ENVIRONMENT:-}
+      # Uploaded skills are files, kept in the volume below. The worker
+      # mounts the same one, to read what the api writes.
+      FUNKY_SKILLS_DIR: /var/lib/funky/skills
+    volumes:
+      - skills:/var/lib/funky/skills
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -106,6 +111,9 @@ services:
       # unset arrives empty, which the worker reads as off.
       FUNKY_USAGE_WEBHOOK_URL: ${FUNKY_USAGE_WEBHOOK_URL:-}
       FUNKY_USAGE_WEBHOOK_SECRET: ${FUNKY_USAGE_WEBHOOK_SECRET:-}
+      FUNKY_SKILLS_DIR: /var/lib/funky/skills
+    volumes:
+      - skills:/var/lib/funky/skills
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -155,3 +163,4 @@ services:
 
 volumes:
   pgdata:
+  skills:
