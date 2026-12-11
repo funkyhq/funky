@@ -1,6 +1,7 @@
 // apps/api/src/routes/agent-configs.ts
 // The agent-config resource — versioned behavior recipes (inference +
-// system prompt). Updates follow UpdateAgent semantics: partial
+// system prompt), the sandbox they run in, and the skills they can
+// load (ids from /v1/skills). Updates follow UpdateAgent semantics: partial
 // replacement and an optional version precondition for optimistic
 // concurrency. Archive follows ArchiveAgent semantics: the terminal
 // state, with no route back.
@@ -24,7 +25,12 @@ import {
   CreateAgentConfigRequest,
   UpdateAgentConfigRequest,
 } from "@funky/core";
-import { ArchivedError, type Store, VersionConflictError } from "@funky/agent";
+import {
+  ArchivedError,
+  DuplicateSkillNameError,
+  type Store,
+  VersionConflictError,
+} from "@funky/agent";
 import { errorResponse } from "../http";
 import { ListQuery, NamespaceQuery, page, validate } from "./common";
 
@@ -63,13 +69,32 @@ const GetAgentConfigQuery = NamespaceQuery.extend({
     .optional(),
 });
 
+/** Why the store refused a config's skills, or undefined when the
+ *  error is not about them. A skill the namespace doesn't have (or a
+ *  version the skill doesn't have) and two skills with one name are both
+ *  the request's mistake: a 400. */
+function skillsProblem(err: unknown): string | undefined {
+  if (err instanceof DuplicateSkillNameError) return err.message;
+  if (err instanceof Error && err.message.startsWith("unknown skill")) return err.message;
+  return undefined;
+}
+
 export function agentConfigRoutes(store: AgentConfigStore) {
   const r = new Hono<Env>();
 
   r.post("/", validate("json", CreateAgentConfigBody), async (c) => {
-    const ref = await store.createAgentConfig(c.req.valid("json"));
-    const config = await store.getAgentConfig(ref);
-    if (!config) throw new Error(`agent config ${ref.agentConfigId} missing after create`);
+    let config: AgentConfig | undefined;
+    try {
+      const ref = await store.createAgentConfig(c.req.valid("json"));
+      config = await store.getAgentConfig(ref);
+      if (!config) throw new Error(`agent config ${ref.agentConfigId} missing after create`);
+    } catch (err) {
+      const problem = skillsProblem(err);
+      if (problem !== undefined) {
+        return errorResponse(c, 400, "invalid_request_error", problem);
+      }
+      throw err;
+    }
     return c.json(wire(config), 201);
   });
 
@@ -128,6 +153,10 @@ export function agentConfigRoutes(store: AgentConfigStore) {
         // version, but nothing the client can retry into success.
         if (err instanceof ArchivedError) {
           return errorResponse(c, 409, "conflict_error", err.message);
+        }
+        const problem = skillsProblem(err);
+        if (problem !== undefined) {
+          return errorResponse(c, 400, "invalid_request_error", problem);
         }
         throw err;
       }

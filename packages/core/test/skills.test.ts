@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  AgentSkill,
+  AgentSkills,
   CreateSkillRequest,
   Skill,
   SkillArchiveDigest,
@@ -124,5 +126,44 @@ describe("skill requests and rows", () => {
     for (const version of [0, -1, 1.5, 2_147_483_648]) {
       expect(SkillVersionRef.safeParse({ ...ref, version }).success).toBe(false);
     }
+  });
+});
+
+describe("an agent config's skills", () => {
+  it("names a skill by id, with a version or without", () => {
+    expect(AgentSkill.parse({ skillId: "sk1" })).toEqual({ skillId: "sk1" });
+    expect(AgentSkill.parse({ skillId: "sk1", version: 3 })).toEqual({
+      skillId: "sk1",
+      version: 3,
+    });
+  });
+
+  it("refuses a field it doesn't know, so a misspelt version is not read as the latest", () => {
+    expect(AgentSkill.safeParse({ skillId: "sk1", verison: 3 }).success).toBe(false);
+    expect(AgentSkill.safeParse({ skillId: "sk1", namespace: "other" }).success).toBe(false);
+  });
+
+  it("bounds a version as a skill's own versions are bounded", () => {
+    for (const version of [0, -1, 1.5, 2_147_483_648, "1", null]) {
+      expect(AgentSkill.safeParse({ skillId: "sk1", version }).success).toBe(false);
+    }
+  });
+
+  it("keeps the list's order, and takes an empty one", () => {
+    const skills = [{ skillId: "sk2", version: 1 }, { skillId: "sk1" }];
+    expect(AgentSkills.parse(skills)).toEqual(skills);
+    expect(AgentSkills.parse([])).toEqual([]);
+  });
+
+  it("refuses a skill listed twice, saying where it was first", () => {
+    const result = AgentSkills.safeParse([
+      { skillId: "sk1" },
+      { skillId: "sk2" },
+      { skillId: "sk1", version: 2 },
+    ]);
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toMatchObject([
+      { path: [2, "skillId"], message: "sk1 is already listed at skills.0" },
+    ]);
   });
 });

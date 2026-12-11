@@ -101,6 +101,39 @@ export const Skill = SkillRef.extend({
 });
 export type Skill = z.infer<typeof Skill>;
 
+// How an agent config names a skill it uses: by id, since a name
+// identifies nothing. `version` pins one version of the skill. Left
+// out, it means the skill's latest: the config follows the skill as new
+// versions are uploaded. The namespace is the config's own, so it is not
+// repeated here. Strict, so a misspelt `version` is refused rather than
+// read as "the latest".
+export const AgentSkill = z.strictObject({
+  skillId: z.string().min(1),
+  version: SkillVersionNumber.optional(),
+});
+export type AgentSkill = z.infer<typeof AgentSkill>;
+
+// The skills an agent config uses, in the order the agent is told about
+// them. A skill is listed once: twice would be two versions of the same
+// files under one name. (Two different skills that share a name are
+// refused too, by the store, which is where names are known.)
+export const AgentSkills = z.array(AgentSkill).superRefine((skills, ctx) => {
+  const listed = new Map<string, number>();
+  skills.forEach(({ skillId }, i) => {
+    const first = listed.get(skillId);
+    if (first === undefined) {
+      listed.set(skillId, i);
+    } else {
+      ctx.addIssue({
+        code: "custom",
+        path: [i, "skillId"],
+        message: `${skillId} is already listed at skills.${first}`,
+      });
+    }
+  });
+});
+export type AgentSkills = z.infer<typeof AgentSkills>;
+
 /** Lists one namespace's skills with keyset pagination, newest first. */
 export const ListSkillsRequest = z.object({
   namespace: z.string().min(1),

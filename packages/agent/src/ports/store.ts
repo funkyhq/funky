@@ -77,7 +77,18 @@ import type { RunEndStatus } from "../engine/next-action";
 export interface Store {
   // --- configs ---
 
-  /** Create the first version of an agent config. Namespace must be specified. */
+  /**
+   * Create the first version of an agent config. Namespace must be
+   * specified.
+   *
+   * Its skills are checked before anything is stored. Each must be a
+   * skill of the config's own namespace, at a version it has when one
+   * is named: an unknown or foreign skill, or a version it never had,
+   * throws "unknown skill". And no two may share a name, since the
+   * agent knows a skill, and finds its files, by name: that throws
+   * DuplicateSkillNameError. A skill named without a version is stored
+   * without one. Omitted skills are stored as [].
+   */
   createAgentConfig(req: CreateAgentConfigRequest): Promise<AgentConfigRef>;
   /** Returns the latest config, or the exact version when the ref specifies one. */
   getAgentConfig(ref: AgentConfigRef | AgentConfigVersionRef): Promise<AgentConfig | undefined>;
@@ -87,6 +98,12 @@ export interface Store {
    * mismatch throws VersionConflictError, while an unknown or foreign id is
    * undefined. Every successful mutation increments the stored version; a
    * request containing only the precondition is a read-like no-op.
+   *
+   * Supplied skills replace the list and are checked as createAgentConfig
+   * checks them, with the same two errors; a refused update adds no
+   * version. The config's own verdict comes first: an unknown config is
+   * undefined and an archived one throws ArchivedError, whatever skills
+   * the request names.
    *
    * An archived config is read-only: a mutation throws ArchivedError, and
    * that verdict precedes a stale version's — archived is terminal, so
@@ -420,6 +437,26 @@ export class VersionConflictError extends Error {
       `agent config version ${actualVersion} does not match expected version ${expectedVersion}`,
     );
     this.name = "VersionConflictError";
+  }
+}
+
+/**
+ * Thrown when an agent config would name two skills that share a name.
+ * Names are not unique across a namespace's skills, but they must be
+ * within one agent: the name is what the agent is told a skill is called
+ * and the folder its files are put in.
+ */
+export class DuplicateSkillNameError extends Error {
+  constructor(
+    readonly skillName: string,
+    /** The two skills, in the order the config lists them. */
+    readonly skillIds: readonly [string, string],
+  ) {
+    super(
+      `skills ${skillIds[0]} and ${skillIds[1]} are both named ${skillName}: ` +
+        "an agent config's skills need different names",
+    );
+    this.name = "DuplicateSkillNameError";
   }
 }
 

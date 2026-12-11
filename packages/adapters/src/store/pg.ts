@@ -43,6 +43,7 @@ import {
   AgentConfigRef,
   AgentConfigVersionRef,
   AgentMessage,
+  type AgentSkills,
   CountActiveSessionsRequest,
   CreateAgentConfigRequest,
   CreateSessionRequest,
@@ -78,6 +79,7 @@ import {
   ArchivedError,
   type CommitStepRequest,
   type CommitStepResult,
+  DuplicateSkillNameError,
   FencedError,
   SessionNotIdleError,
   type Store,
@@ -128,6 +130,7 @@ const agentConfigColumns = {
   credentials: agentConfigVersions.credentials,
   setupCommands: agentConfigVersions.setupCommands,
   resources: agentConfigVersions.resources,
+  skills: agentConfigVersions.skills,
   metadata: agentConfigVersions.metadata,
   updatedAt: agentConfigVersions.updatedAt,
   id: agentConfigs.id,
@@ -152,6 +155,7 @@ const toAgentConfig = (row: AgentConfigRow): AgentConfig =>
     credentials: row.credentials,
     setupCommands: row.setupCommands,
     resources: row.resources,
+    skills: row.skills,
     namespace: row.namespace,
     ...unwrapped(row.metadata),
     version: row.version,
@@ -483,6 +487,45 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
     return { sessionId, agentConfigVersion: agent.version };
   }
 
+  /**
+   * Check the skills an agent config version is about to name: each is a
+   * skill of the config's own namespace, at a version it has, and no two
+   * share a name. A foreign skill is unknown, like a nonexistent one.
+   *
+   * No lock is taken, because nothing checked here can stop being true:
+   * a skill is never deleted, its name never changes, and its versions
+   * only count up. One query, whatever the number of skills.
+   */
+  async function checkAgentSkills(tx: Tx, namespace: string, refs: AgentSkills): Promise<void> {
+    if (refs.length === 0) return;
+    const rows = await tx
+      .select({ id: skills.id, name: skills.name, currentVersion: skills.currentVersion })
+      .from(skills)
+      .where(
+        and(
+          eq(skills.namespace, namespace),
+          inArray(
+            skills.id,
+            refs.map((ref) => ref.skillId),
+          ),
+        ),
+      );
+    const found = new Map(rows.map((row) => [row.id, row]));
+    const named = new Map<string, string>();
+    for (const { skillId, version } of refs) {
+      const skill = found.get(skillId);
+      if (skill === undefined) throw new Error(`unknown skill: ${skillId}`);
+      // Versions count up from 1 and none is ever removed, so a skill
+      // has exactly the versions up to its latest.
+      if (version !== undefined && version > skill.currentVersion) {
+        throw new Error(`unknown skill: ${skillId} at version ${version}`);
+      }
+      const holder = named.get(skill.name);
+      if (holder !== undefined) throw new DuplicateSkillNameError(skill.name, [holder, skillId]);
+      named.set(skill.name, skillId);
+    }
+  }
+
   /** Start a run on an idle session: log the message, ready the run's
    *  first inference item. Caller must hold the session lock and have
    *  seen no open item. Returns the item's id. */
@@ -505,7 +548,9 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
       const parsed = CreateAgentConfigRequest.parse(req);
       const id = randomUUID();
       const timestamp = now();
+      const skillRefs = parsed.skills ?? [];
       await db.transaction(async (tx) => {
+        await checkAgentSkills(tx, parsed.namespace, skillRefs);
         await tx.insert(agentConfigs).values({
           id,
           namespace: parsed.namespace,
@@ -523,6 +568,7 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
           credentials: parsed.credentials,
           setupCommands: parsed.setupCommands,
           resources: parsed.resources,
+          skills: skillRefs,
           metadata: wrap(parsed.metadata),
           updatedAt: timestamp,
         });
@@ -577,6 +623,7 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
         parsed.credentials !== undefined ||
         parsed.setupCommands !== undefined ||
         parsed.resources !== undefined ||
+        parsed.skills !== undefined ||
         parsed.metadata !== undefined;
 
       return db.transaction(async (tx) => {
@@ -597,6 +644,12 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
               createdAt: agentConfigs.createdAt,
             });
           if (identity !== undefined) {
+            // After the config is known to be there and writable, so an
+            // unknown or archived config answers as one whatever skills
+            // the request names. A refusal here undoes the pointer's move.
+            if (parsed.skills !== undefined) {
+              await checkAgentSkills(tx, identity.namespace, parsed.skills);
+            }
             const [previous] = await tx
               .select({
                 inference: agentConfigVersions.inference,
@@ -606,6 +659,7 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
                 credentials: agentConfigVersions.credentials,
                 setupCommands: agentConfigVersions.setupCommands,
                 resources: agentConfigVersions.resources,
+                skills: agentConfigVersions.skills,
                 metadata: agentConfigVersions.metadata,
               })
               .from(agentConfigVersions)
@@ -631,6 +685,7 @@ export function createPgStore(db: StoreDb, opts: PgStoreOptions = {}): Store {
               credentials: parsed.credentials ?? previous.credentials,
               setupCommands: parsed.setupCommands ?? previous.setupCommands,
               resources: parsed.resources ?? previous.resources,
+              skills: parsed.skills ?? previous.skills,
               metadata: parsed.metadata === undefined ? previous.metadata : wrap(parsed.metadata),
               updatedAt: now(),
             };

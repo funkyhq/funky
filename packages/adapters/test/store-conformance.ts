@@ -26,6 +26,7 @@ import {
 import {
   ArchivedError,
   type CommitStepRequest,
+  DuplicateSkillNameError,
   FencedError,
   SessionNotIdleError,
   type Store,
@@ -96,6 +97,16 @@ export function describeStoreConformance(
         credentials: [],
         setupCommands: [],
         resources: {},
+        ...overrides,
+      });
+    }
+
+    async function newSkill(overrides: Partial<CreateSkillRequest> = {}): Promise<SkillRef> {
+      return store.createSkill({
+        namespace: DEFAULT_NAMESPACE,
+        name: "linear-report",
+        description: "Report progress to Linear. Use when a task came from a Linear issue.",
+        archive: archiveOf("linear-report v1"),
         ...overrides,
       });
     }
@@ -495,6 +506,185 @@ export function describeStoreConformance(
       });
     });
 
+    describe("a config's skills", () => {
+      it("stores a config created without skills as having none", async () => {
+        const ref = await newAgent();
+        expect((await store.getAgentConfig(ref))?.skills).toEqual([]);
+        const [listed] = await store.listAgentConfigs({ namespace: DEFAULT_NAMESPACE, limit: 1 });
+        expect(listed?.skills).toEqual([]);
+      });
+
+      it("keeps the skills a config names, in order, each as it was written", async () => {
+        const report = await newSkill({ name: "linear-report" });
+        const review = await newSkill({ name: "code-review" });
+        await store.updateSkill(review, {
+          description: "Review a diff.",
+          archive: archiveOf("code-review v2"),
+        });
+        // One follows its skill's latest, the other pins a version. The
+        // one without a version stays without: it is not resolved here.
+        const skills = [{ skillId: review.skillId, version: 1 }, { skillId: report.skillId }];
+
+        const ref = await newAgent({ skills });
+        expect((await store.getAgentConfig(ref))?.skills).toEqual(skills);
+        expect("version" in (await store.getAgentConfig(ref))!.skills[1]!).toBe(false);
+      });
+
+      it("takes any version a skill has, the latest included", async () => {
+        const skill = await newSkill();
+        await store.updateSkill(skill, { description: "Second.", archive: archiveOf("v2") });
+        for (const version of [1, 2]) {
+          const ref = await newAgent({ skills: [{ skillId: skill.skillId, version }] });
+          expect((await store.getAgentConfig(ref))?.skills).toEqual([
+            { skillId: skill.skillId, version },
+          ]);
+        }
+      });
+
+      it("replaces the skills on update, carries them forward when omitted, and [] takes them away", async () => {
+        const report = await newSkill({ name: "linear-report" });
+        const review = await newSkill({ name: "code-review" });
+        const ref = await newAgent({ skills: [{ skillId: report.skillId }] });
+
+        const carried = await store.updateAgentConfig(ref, { systemPrompt: "new prompt" });
+        expect(carried).toMatchObject({ version: 2, skills: [{ skillId: report.skillId }] });
+
+        const replaced = await store.updateAgentConfig(ref, {
+          skills: [{ skillId: review.skillId, version: 1 }],
+        });
+        expect(replaced).toMatchObject({
+          version: 3,
+          systemPrompt: "new prompt",
+          skills: [{ skillId: review.skillId, version: 1 }],
+        });
+
+        const emptied = await store.updateAgentConfig(ref, { skills: [] });
+        expect(emptied).toMatchObject({ version: 4, skills: [] });
+        expect(await store.getAgentConfig(ref)).toEqual(emptied);
+
+        // Each version keeps the skills it was written with.
+        expect((await store.getAgentConfig({ ...ref, version: 1 }))?.skills).toEqual([
+          { skillId: report.skillId },
+        ]);
+        expect((await store.getAgentConfig({ ...ref, version: 3 }))?.skills).toEqual([
+          { skillId: review.skillId, version: 1 },
+        ]);
+      });
+
+      it("refuses a skill the namespace doesn't have, and a version the skill doesn't have", async () => {
+        const skill = await newSkill();
+        const foreign = await newSkill({ namespace: "tenant-b" });
+        const refused = [
+          { skills: [{ skillId: "nope" }], message: "unknown skill: nope" },
+          // Another namespace's skill is unknown, exactly like no skill.
+          {
+            skills: [{ skillId: foreign.skillId }],
+            message: `unknown skill: ${foreign.skillId}`,
+          },
+          {
+            skills: [{ skillId: skill.skillId, version: 2 }],
+            message: `unknown skill: ${skill.skillId} at version 2`,
+          },
+          // One bad entry refuses the whole list.
+          {
+            skills: [{ skillId: skill.skillId }, { skillId: "nope" }],
+            message: "unknown skill: nope",
+          },
+        ];
+
+        const ref = await newAgent({ skills: [{ skillId: skill.skillId }] });
+        for (const { skills, message } of refused) {
+          await expect(newAgent({ skills })).rejects.toThrow(message);
+          await expect(store.updateAgentConfig(ref, { skills })).rejects.toThrow(message);
+        }
+        // Nothing was written: no config, and no version of the one there.
+        expect(
+          await store.listAgentConfigs({ namespace: DEFAULT_NAMESPACE, limit: 10 }),
+        ).toHaveLength(1);
+        expect(await store.getAgentConfig(ref)).toMatchObject({
+          version: 1,
+          skills: [{ skillId: skill.skillId }],
+        });
+        // The same id is a skill in its own namespace.
+        const there = await newAgent({
+          namespace: "tenant-b",
+          skills: [{ skillId: foreign.skillId }],
+        });
+        expect((await store.getAgentConfig(there))?.skills).toEqual([{ skillId: foreign.skillId }]);
+      });
+
+      it("refuses two skills that share a name, on create and on update", async () => {
+        const first = await newSkill({ name: "linear-report" });
+        const second = await newSkill({ name: "linear-report" });
+        const other = await newSkill({ name: "code-review" });
+        const skills = [
+          { skillId: first.skillId },
+          { skillId: other.skillId },
+          { skillId: second.skillId, version: 1 },
+        ];
+
+        const clash = await newAgent({ skills }).catch((error: unknown) => error);
+        expect(clash).toBeInstanceOf(DuplicateSkillNameError);
+        expect(clash).toMatchObject({
+          skillName: "linear-report",
+          skillIds: [first.skillId, second.skillId],
+        });
+        expect((clash as Error).message).toBe(
+          `skills ${first.skillId} and ${second.skillId} are both named linear-report: ` +
+            "an agent config's skills need different names",
+        );
+        expect(await store.listAgentConfigs({ namespace: DEFAULT_NAMESPACE, limit: 10 })).toEqual(
+          [],
+        );
+
+        // Either of the two alone is fine, and so is swapping one for the other.
+        const ref = await newAgent({ skills: [{ skillId: first.skillId }] });
+        await expect(store.updateAgentConfig(ref, { skills })).rejects.toBeInstanceOf(
+          DuplicateSkillNameError,
+        );
+        expect((await store.getAgentConfig(ref))?.version).toBe(1);
+        expect(
+          await store.updateAgentConfig(ref, { skills: [{ skillId: second.skillId }] }),
+        ).toMatchObject({ version: 2, skills: [{ skillId: second.skillId }] });
+      });
+
+      it("refuses a skill listed twice at the boundary", async () => {
+        const skill = await newSkill();
+        await store.updateSkill(skill, { description: "Second.", archive: archiveOf("v2") });
+        const skills = [
+          { skillId: skill.skillId, version: 1 },
+          { skillId: skill.skillId, version: 2 },
+        ];
+        await expect(newAgent({ skills })).rejects.toThrow(/already listed/);
+        const ref = await newAgent();
+        await expect(store.updateAgentConfig(ref, { skills })).rejects.toThrow(/already listed/);
+      });
+
+      it("answers for the config before its skills: unknown is absent, archived is archived", async () => {
+        const skills = [{ skillId: "nope" }];
+        await expect(
+          store.updateAgentConfig(
+            { namespace: DEFAULT_NAMESPACE, agentConfigId: "nope" },
+            { skills },
+          ),
+        ).resolves.toBeUndefined();
+
+        const ref = await newAgent();
+        await store.archiveAgentConfig(ref);
+        await expect(store.updateAgentConfig(ref, { skills })).rejects.toBeInstanceOf(
+          ArchivedError,
+        );
+      });
+
+      it("leaves a config's skills alone when a skill gets a new version", async () => {
+        const skill = await newSkill();
+        const ref = await newAgent({ skills: [{ skillId: skill.skillId }] });
+        const before = await store.getAgentConfig(ref);
+        await store.updateSkill(skill, { description: "Second.", archive: archiveOf("v2") });
+        expect(await store.getAgentConfig(ref)).toEqual(before);
+      });
+    });
+
     describe("archiving agent configs", () => {
       it("marks the config archived without touching what it says", async () => {
         const ref = await newAgent({ systemPrompt: "v1" });
@@ -773,16 +963,6 @@ export function describeStoreConformance(
     });
 
     describe("skills", () => {
-      async function newSkill(overrides: Partial<CreateSkillRequest> = {}): Promise<SkillRef> {
-        return store.createSkill({
-          namespace: DEFAULT_NAMESPACE,
-          name: "linear-report",
-          description: "Report progress to Linear. Use when a task came from a Linear issue.",
-          archive: archiveOf("linear-report v1"),
-          ...overrides,
-        });
-      }
-
       it("round-trips a skill through create and get, at version 1", async () => {
         const ref = await newSkill();
         expect(ref).toEqual({ namespace: DEFAULT_NAMESPACE, skillId: expect.any(String) });

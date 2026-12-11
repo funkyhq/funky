@@ -9,6 +9,7 @@ import {
 } from "./environment";
 import { JsonValue, Usage, UserMessage } from "./messages";
 import { InferenceConfig } from "./inference";
+import { AgentSkills } from "./skills";
 
 /**
  * The Store port's vocabulary — the rows and results both sides of the
@@ -71,9 +72,9 @@ export const DEFAULT_NAMESPACE = "default";
 // Agent configs are mutable, with a monotonic version used for optional
 // optimistic concurrency. Every version is an immutable snapshot of both
 // the behavior (inference, system prompt) and the sandbox (network,
-// packages, credentials, setup commands, resources). A session PINS one concrete
-// version at creation, so a later edit cannot reshape a run already under
-// way.
+// packages, credentials, setup commands, resources), and of which skills
+// the agent has. A session PINS one concrete version at creation, so a
+// later edit cannot reshape a run already under way.
 //
 // Archive is the one terminal transition: it retires a config without
 // deleting it. The row stays readable, and an agent config's versions stay
@@ -117,6 +118,10 @@ export const CreateAgentConfigRequest = z.object({
   credentials: Credentials,
   setupCommands: SetupCommands,
   resources: Resources,
+  // The skills the agent can load (core/skills.ts). Left out, it has
+  // none: unlike the fields above this one may be omitted, so a client
+  // written before skills existed still creates a config.
+  skills: AgentSkills.optional(),
   metadata: JsonValue.optional(),
 });
 export type CreateAgentConfigRequest = z.infer<typeof CreateAgentConfigRequest>;
@@ -129,6 +134,9 @@ export const UpdateAgentConfigRequest = z.object({
   credentials: Credentials.optional(),
   setupCommands: SetupCommands.optional(),
   resources: Resources.optional(),
+  // The whole list, as credentials are: what is sent replaces what was
+  // there, and [] takes every skill away.
+  skills: AgentSkills.optional(),
   metadata: JsonValue.optional(),
   // Optional optimistic-concurrency precondition: version 3 updates only if 3 is current.
   version: AgentConfigVersionNumber.optional(),
@@ -137,6 +145,11 @@ export type UpdateAgentConfigRequest = z.infer<typeof UpdateAgentConfigRequest>;
 
 export const AgentConfig = AgentConfigRef.extend({
   ...CreateAgentConfigRequest.omit({ namespace: true }).shape,
+  // Materialized: a create that names no skills is stored as [], so a
+  // row has one spelling for "none". Each entry is as it was written: one
+  // without a version stays without, because following the latest is
+  // the decision.
+  skills: AgentSkills,
   version: AgentConfigVersionNumber,
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
